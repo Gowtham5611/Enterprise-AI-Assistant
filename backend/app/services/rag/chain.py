@@ -15,9 +15,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.logging import get_logger
 from app.db.models import AppSetting, Conversation, Message, UsageLog, User
-from app.services.llm.prompts import DETAILED_MODE_INSTRUCTION, RAG_SYSTEM_PROMPT
+from app.services.llm.prompts import (
+    CONCISE_MODE_INSTRUCTION,
+    DETAILED_MODE_INSTRUCTION,
+    RAG_SYSTEM_PROMPT,
+)
 from app.services.llm.provider import get_helper_llm_provider, get_llm_provider
-from app.services.rag.citations import build_citations, deduplicate_chunks, format_context_for_llm
+from app.services.rag.citations import (
+    build_citations,
+    deduplicate_chunks,
+    filter_citations_used,
+    format_context_for_llm,
+)
 from app.services.rag.guardrails import check_faithfulness, mask_pii, strip_prompt_injection
 from app.services.retrieval.cache import get_cached_answer, set_cached_answer
 from app.services.retrieval.embeddings import embed_query_cached, get_active_embedding_provider
@@ -108,8 +117,10 @@ async def stream_rag_chat(
                 {"message": f"Monthly token limit ({used_tokens}/{limit_tokens}) exceeded."},
             )
             return
-        # 1. Semantic Cache
-        cached = await get_cached_answer(redis_client, user, question, q_vec)
+        # 1. Semantic Cache (scoped by user permissions + detail_mode)
+        cached = await get_cached_answer(
+            redis_client, user, question, q_vec, detail_mode=detail_mode
+        )
         if cached:
             CACHE_HITS.inc()
             answer_text = str(cached["answer"])
@@ -221,23 +232,27 @@ async def stream_rag_chat(
         except Exception as exc:
             logger.warning("sql_router_failed", error=str(exc))
 
-        # 3. Hybrid retrieval (top 40 RRF) + Cross-encoder Rerank (top 8 or 15) + Dedup
+        # 3. Hybrid retrieval + Cross-encoder Rerank + Dedup
+        yield _sse_event("status", {"stage": "searching documents"})
         t_ret = time.perf_counter()
+        cand_k = 60 if detail_mode == "detailed" else get_settings().RETRIEVAL_TOP_K_CANDIDATES
         candidates = await hybrid_retrieve(
             db,
             user,
             rewritten,
             llm=None,
+            top_k_candidates=cand_k,
             query_type=query_type,
             expanded_queries_out=expanded_queries,
         )
         retrieve_ms = int((time.perf_counter() - t_ret) * 1000)
 
+        yield _sse_event("status", {"stage": "reading pages"})
         t_rr = time.perf_counter()
         rerank_k = (
             15
-            if (detail_mode == "detailed" or query_type in {"list_summary", "comparison"})
-            else get_settings().RERANK_TOP_K
+            if detail_mode == "detailed"
+            else (12 if query_type in {"list_summary", "comparison"} else 6)
         )
         reranked = deduplicate_chunks(
             await rerank_chunks(db, rewritten, candidates, top_k=rerank_k)
@@ -290,21 +305,45 @@ async def stream_rag_chat(
 
         citations = build_citations(sanitized_chunks, query=rewritten)
 
+        # Check accessible documents & total pages for truthfulness & refusal context
+        processing_warnings: list[str] = []
+        searchable_docs_count = 0
+        searchable_pages_count = 0
+        try:
+            from sqlalchemy import select as sa_select
+
+            from app.db.models import Document
+            from app.services.permissions import apply_document_access_filter
+
+            doc_stmt = apply_document_access_filter(sa_select(Document), user)
+            accessible_docs = (await db.execute(doc_stmt)).scalars().all()
+            searchable_docs_count = sum(1 for d in accessible_docs if d.status == "indexed")
+            searchable_pages_count = sum(
+                int(d.page_count or 0) for d in accessible_docs if d.status == "indexed"
+            )
+            for d in accessible_docs:
+                if d.status in ("queued", "parsing", "chunking", "embedding"):
+                    processing_warnings.append(
+                        f"{d.filename} is still indexing: {d.progress_percent}%"
+                    )
+        except Exception:
+            pass
+
         # 5. Stream answer tokens via SSE
+        yield _sse_event("status", {"stage": "writing answer"})
         llm_start = time.perf_counter()
         first_token_ms: int | None = None
         full_answer_parts: list[str] = []
         sys_prompt = (
             RAG_SYSTEM_PROMPT + DETAILED_MODE_INSTRUCTION
             if detail_mode == "detailed"
-            else RAG_SYSTEM_PROMPT
+            else RAG_SYSTEM_PROMPT + CONCISE_MODE_INSTRUCTION
         )
         if not sanitized_chunks:
-            closest_docs = list(dict.fromkeys(c.filename for c in candidates[:3] if c.filename))
-            closest_note = (
-                f" Closest documents checked: {', '.join(closest_docs)}." if closest_docs else ""
+            fallback = (
+                f"I could not find this in the available documents "
+                f"(searched {searchable_docs_count} documents, {searchable_pages_count} pages)."
             )
-            fallback = f"I could not find this in the available documents.{closest_note}"
             full_answer_parts.append(fallback)
             first_token_ms = int((time.perf_counter() - total_start) * 1000)
             yield _sse_event("token", {"token": fallback})
@@ -323,39 +362,70 @@ async def stream_rag_chat(
         LLM_LATENCY.observe(time.perf_counter() - llm_start)
         answer_text = "".join(full_answer_parts).strip()
 
-        # 6. Check accessible documents currently processing (truthfulness notice)
-        processing_warnings: list[str] = []
-        searchable_docs_count = 0
-        try:
-            from sqlalchemy import select as sa_select
-
-            from app.db.models import Document
-            from app.services.permissions import apply_document_access_filter
-
-            doc_stmt = apply_document_access_filter(sa_select(Document), user)
-            accessible_docs = (await db.execute(doc_stmt)).scalars().all()
-            searchable_docs_count = sum(1 for d in accessible_docs if d.status == "indexed")
-            for d in accessible_docs:
-                if d.status in ("queued", "parsing", "chunking", "embedding"):
-                    processing_warnings.append(
-                        f"{d.filename} is still indexing: {d.progress_percent}%"
+        # 5b. Auto-retry once with broader context if first pass refused
+        if (
+            "could not find this in the available documents" in answer_text.lower()
+            and searchable_docs_count > 0
+        ):
+            broader_cands = await hybrid_retrieve(
+                db, user, rewritten, llm=None, top_k_candidates=60, query_type="factoid_metadata"
+            )
+            broader_reranked = deduplicate_chunks(
+                await rerank_chunks(db, rewritten, broader_cands, top_k=16, score_threshold=0.0)
+            )
+            if broader_reranked:
+                b_sanitized = []
+                for c in broader_reranked:
+                    txt = strip_prompt_injection(c.text)
+                    if pii_enabled:
+                        txt = mask_pii(txt)
+                    b_sanitized.append(
+                        RetrievedChunk(
+                            chunk_id=c.chunk_id,
+                            document_id=c.document_id,
+                            filename=c.filename,
+                            page=c.page,
+                            section_title=c.section_title,
+                            chunk_index=c.chunk_index,
+                            text=txt,
+                            score=c.score,
+                            department=c.department,
+                            visibility=c.visibility,
+                            chunk_type=c.chunk_type,
+                            is_placeholder=c.is_placeholder,
+                            doc_version=c.doc_version,
+                            image_path=c.image_path,
+                            bbox=c.bbox,
+                        )
                     )
-        except Exception:
-            pass
+                b_ctx = format_context_for_llm(b_sanitized)
+                retry_ans = (
+                    await llm.generate(
+                        sys_prompt, f"Context:\n{b_ctx}\n\nQuestion: {question}\nAnswer:"
+                    )
+                ).strip()
+                if "could not find this in the available documents" not in retry_ans.lower():
+                    answer_text = retry_ans
+                    sanitized_chunks = b_sanitized
+                    context_str = b_ctx
+                    citations = build_citations(sanitized_chunks, query=rewritten)
+                    yield _sse_event("replace", {"content": answer_text})
+                elif f"searched {searchable_docs_count}" not in answer_text.lower():
+                    answer_text = (
+                        f"I could not find this in the available documents "
+                        f"(searched {searchable_docs_count} documents, "
+                        f"{searchable_pages_count} pages)."
+                    )
+                    yield _sse_event("replace", {"content": answer_text})
 
-        # 6b. Post-streaming faithfulness check (append warning; block only if confidence < 0.35)
+        # 6. Post-streaming faithfulness check (append warning; never wipe a non-empty answer)
         faithful, faith_score, faith_reason = await check_faithfulness(
             answer_text, context_str, helper_llm
         )
         if not faithful and sanitized_chunks:
-            if faith_score < 0.35:
-                answer_text = "I could not find this in the available documents."
-                citations = []
-                yield _sse_event("replace", {"content": answer_text})
-            else:
-                note = f"\n\n> ⚠️ Verification note: {faith_reason}"
-                answer_text += note
-                yield _sse_event("token", {"token": note})
+            note = f"\n\n> ⚠️ Verification note: {faith_reason}"
+            answer_text += note
+            yield _sse_event("token", {"token": note})
 
         if processing_warnings:
             proc_note = "\n\n> ⏳ Processing notice: " + "; ".join(processing_warnings[:3])
@@ -365,6 +435,7 @@ async def stream_rag_chat(
         if pii_enabled:
             answer_text = mask_pii(answer_text)
 
+        citations = filter_citations_used(citations, answer_text)
         unanswered = "could not find this in the available documents" in answer_text.lower()
         if faithful and not unanswered and sanitized_chunks and not processing_warnings:
             await set_cached_answer(
@@ -373,6 +444,7 @@ async def stream_rag_chat(
                 question,
                 q_vec,
                 {"answer": answer_text, "citations": citations},
+                detail_mode=detail_mode,
             )
 
         yield _sse_event("citations", {"citations": citations})

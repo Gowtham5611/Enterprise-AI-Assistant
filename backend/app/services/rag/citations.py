@@ -82,6 +82,28 @@ def build_citations(chunks: list[RetrievedChunk], query: str = "") -> list[dict[
     return citations
 
 
+def filter_citations_used(
+    citations: list[dict[str, Any]],
+    answer_text: str,
+) -> list[dict[str, Any]]:
+    """Keep only citations actually referenced in `answer_text` (or top 3 if none inline)."""
+    if not citations:
+        return []
+    ans_l = answer_text.lower()
+    if "could not find this in the available documents" in ans_l:
+        return []
+
+    used: list[dict[str, Any]] = []
+    for c in citations:
+        fname = str(c.get("filename", "")).lower()
+        page = str(c.get("page", ""))
+        if fname and fname in ans_l and (not page or page in ans_l):
+            used.append(c)
+    if not used:
+        used = [c for c in citations if str(c.get("filename", "")).lower() in ans_l]
+    return used if used else citations[:3]
+
+
 def format_context_for_llm(chunks: list[RetrievedChunk]) -> str:
     """Format retrieved chunks with [filename, page N] headers for the LLM."""
     if not chunks:

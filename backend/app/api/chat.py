@@ -76,7 +76,7 @@ async def chat_stream(
             conversation,
             payload.question,
             history,
-            detail_mode=payload.detail_mode,
+            detail_mode=payload.effective_mode,
             is_disconnected=request.is_disconnected,
         ),
         media_type="text/event-stream",

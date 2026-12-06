@@ -14,6 +14,11 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     auto_agent: bool = True
     detail_mode: Literal["concise", "detailed"] = "concise"
+    mode: Literal["concise", "detailed"] | None = None
+
+    @property
+    def effective_mode(self) -> Literal["concise", "detailed"]:
+        return self.mode or self.detail_mode
 
 
 class CitationOut(BaseModel):

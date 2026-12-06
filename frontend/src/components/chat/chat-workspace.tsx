@@ -20,7 +20,10 @@ import {
   X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import "katex/dist/katex.min.css";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
@@ -32,6 +35,7 @@ import { useAuthStore } from "@/store/auth";
 
 export interface CitationItem {
   document_id: string;
+  doc_version?: string | null;
   filename: string;
   page: number;
   section_title?: string | null;
@@ -144,7 +148,27 @@ export function ChatMessageBubble({
   return (
     <div className="flex flex-col gap-2 rounded-xl border bg-card p-4 shadow-sm">
       <div className="prose prose-sm dark:prose-invert max-w-none">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex]}
+          components={{
+            table: ({ children }) => (
+              <div className="my-2 overflow-x-auto">
+                <table className="w-full border-collapse border border-border text-xs">
+                  {children}
+                </table>
+              </div>
+            ),
+            th: ({ children }) => (
+              <th className="border border-border bg-muted/60 px-2.5 py-1.5 text-left font-semibold">
+                {children}
+              </th>
+            ),
+            td: ({ children }) => (
+              <td className="border border-border px-2.5 py-1.5">{children}</td>
+            ),
+          }}
+        >
           {message.content || "..."}
         </ReactMarkdown>
       </div>
@@ -335,6 +359,8 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
   const [messages, setMessages] = React.useState<ChatMessageItem[]>([]);
   const [input, setInput] = React.useState("");
   const [streaming, setStreaming] = React.useState(false);
+  const [streamStage, setStreamStage] = React.useState<string>("");
+  const user = useAuthStore((s) => s.user);
   const [detailMode, setDetailMode] = React.useState<"concise" | "detailed">("concise");
   const [llmError, setLlmError] = React.useState<string | null>(null);
   const [activeCitation, setActiveCitation] = React.useState<CitationItem | null>(null);
@@ -344,6 +370,25 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
   } | null>(null);
   const [feedbackComment, setFeedbackComment] = React.useState("");
   const abortRef = React.useRef<AbortController | null>(null);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const stickyScrollRef = React.useRef(true);
+
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(`chat_mode_${user?.id || "anon"}`);
+      if (saved === "concise" || saved === "detailed") {
+        setDetailMode(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [user?.id]);
+
+  React.useEffect(() => {
+    if (stickyScrollRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, streamStage]);
 
   const healthQuery = useQuery({
     queryKey: ["health-deep"],
@@ -454,6 +499,8 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
       citations: [],
     };
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+    stickyScrollRef.current = true;
+    setStreamStage("searching documents");
     setStreaming(true);
 
     const controller = new AbortController();
@@ -471,6 +518,7 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
             question: q,
             conversation_id: conversationId ?? null,
             detail_mode: detailMode,
+            mode: detailMode,
           }),
           signal: controller.signal,
         });
@@ -509,7 +557,10 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
             currentEvent = line.slice(7).trim();
           } else if (line.startsWith("data: ")) {
             const payload = JSON.parse(line.slice(6));
-            if (currentEvent === "token") {
+            if (currentEvent === "status") {
+              setStreamStage(String(payload.stage || ""));
+            } else if (currentEvent === "token") {
+              setStreamStage("");
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId
@@ -670,7 +721,15 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
               )}
             </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            <div
+              ref={scrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+                stickyScrollRef.current = nearBottom;
+              }}
+              className="flex-1 space-y-4 overflow-y-auto p-4"
+            >
               {(() => {
                 const items = docsStatusQuery.data?.items ?? [];
                 const pending = items.filter((d) =>
@@ -734,25 +793,38 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
               )}
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                sendQuestion(input);
-              }}
-              className="flex items-center gap-2 border-t p-3"
-            >
-              <Button
-                type="button"
-                variant={detailMode === "detailed" ? "default" : "outline"}
-                size="sm"
-                className="shrink-0 text-xs"
-                onClick={() =>
-                  setDetailMode((m) => (m === "concise" ? "detailed" : "concise"))
-                }
-                title="Toggle Concise (8 chunks) vs Detailed (15 chunks, structured headings)"
+              {streaming && streamStage && (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground animate-pulse px-1">
+                  <span>⏳ {streamStage}...</span>
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendQuestion(input);
+                }}
+                className="flex items-center gap-2 border-t p-3"
               >
-                {detailMode === "detailed" ? "Detailed" : "Concise"}
-              </Button>
+                <Button
+                  type="button"
+                  variant={detailMode === "detailed" ? "default" : "outline"}
+                  size="sm"
+                  className="shrink-0 text-xs"
+                  onClick={() =>
+                    setDetailMode((m) => {
+                      const next = m === "concise" ? "detailed" : "concise";
+                      try {
+                        window.localStorage.setItem(`chat_mode_${user?.id || "anon"}`, next);
+                      } catch {
+                        // ignore
+                      }
+                      return next;
+                    })
+                  }
+                  title="Toggle Concise (6 chunks) vs Detailed (15 chunks, structured headings)"
+                >
+                  {detailMode === "detailed" ? "Detailed" : "Concise"}
+                </Button>
               <Input
                 placeholder="Ask a question about your documents..."
                 value={input}
