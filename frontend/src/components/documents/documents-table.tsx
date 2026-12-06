@@ -28,6 +28,7 @@ export interface DocumentItem {
   tags: string[];
   folder: string;
   page_count: number;
+  coverage_report?: Record<string, number> | null;
   error?: string | null;
   created_at: string;
   updated_at: string;

@@ -49,6 +49,8 @@ async def _init() -> None:
             )
         if "content_hash" not in cols:
             await conn.execute(text("ALTER TABLE documents ADD COLUMN content_hash VARCHAR(64)"))
+        if "coverage_report" not in cols:
+            await conn.execute(text("ALTER TABLE documents ADD COLUMN coverage_report JSON"))
 
     fake_r = fakeredis.aioredis.FakeRedis(decode_responses=True)
     set_redis_client(fake_r)

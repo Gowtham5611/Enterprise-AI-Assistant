@@ -36,6 +36,7 @@ class DocumentOut(BaseModel):
     tags: list[str]
     folder: str
     page_count: int
+    coverage_report: dict[str, int] | None = None
     error: str | None = None
     created_at: datetime
     updated_at: datetime

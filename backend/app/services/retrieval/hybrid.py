@@ -8,6 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import User
+from app.services.ingestion.kv_extractor import (
+    expand_query_with_glossary,
+    fuzzy_token_score,
+)
 from app.services.llm.provider import LLMProvider
 from app.services.retrieval.embeddings import encode_sparse_bm25, get_active_embedding_provider
 from app.services.retrieval.query_rewrite import expand_queries
@@ -19,8 +23,9 @@ def reciprocal_rank_fusion(
     rrf_k: int = 60,
     top_n: int = 40,
     query_type: str | None = None,
+    query: str = "",
 ) -> list[RetrievedChunk]:
-    """Fuse ranked chunk lists via RRF with placeholder down-weighting and metadata boost."""
+    """Fuse ranked chunk lists via RRF with placeholder down-weighting, KV/page & fuzzy boosts."""
     scores: dict[str, float] = {}
     best_chunk: dict[str, RetrievedChunk] = {}
 
@@ -34,9 +39,14 @@ def reciprocal_rank_fusion(
     for key, chunk in best_chunk.items():
         if chunk.is_placeholder:
             scores[key] *= 0.25
-        elif query_type == "factoid_metadata":
-            if chunk.chunk_type in {"card", "summary"}:
-                scores[key] += 0.02
+        else:
+            if query_type in {"factoid_metadata", "relational"}:
+                if chunk.chunk_type in {"card", "summary", "kv", "page"}:
+                    scores[key] += 0.02
+                if chunk.chunk_type == "page" and chunk.page <= 3:
+                    scores[key] += 0.015
+            if query:
+                scores[key] += fuzzy_token_score(query, chunk.text)
 
     ranked_keys = sorted(scores.keys(), key=lambda k: scores[k], reverse=True)[:top_n]
     fused: list[RetrievedChunk] = []
@@ -79,7 +89,8 @@ async def hybrid_retrieve(
     settings = get_settings()
     top_n = top_k_candidates or settings.RETRIEVAL_TOP_K_CANDIDATES
 
-    queries = await expand_queries(query, llm)
+    expanded_q = expand_query_with_glossary(query)
+    queries = await expand_queries(expanded_q, llm)
     if expanded_queries_out is not None:
         expanded_queries_out.clear()
         expanded_queries_out.extend(queries)
@@ -96,4 +107,4 @@ async def hybrid_retrieve(
             search_sparse(user, sp_idx, sp_val, limit=top_n, document_ids=document_ids)
         )
 
-    return reciprocal_rank_fusion(all_lists, top_n=top_n, query_type=query_type)
+    return reciprocal_rank_fusion(all_lists, top_n=top_n, query_type=query_type, query=query)

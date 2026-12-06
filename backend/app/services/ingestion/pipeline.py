@@ -139,6 +139,38 @@ async def ingest_document(document_id: str) -> None:
                     c.doc_version = doc_version
             chunks.extend(card_chunks)
 
+            from app.services.ingestion.kv_extractor import build_page_kv_table_chunks
+
+            kv_helper_llm = None
+            try:
+                from app.services.llm.provider import get_helper_llm_provider
+
+                kv_helper_llm = get_helper_llm_provider()
+            except Exception:
+                kv_helper_llm = None
+
+            extra_chunks, cov_counts = await build_page_kv_table_chunks(
+                pages,
+                document_id=str(doc.id),
+                filename=doc.filename,
+                department=doc.department,
+                visibility=doc.visibility,
+                allowed_roles=allowed_roles,
+                owner_id=str(doc.owner_id),
+                start_chunk_index=len(chunks),
+                llm=kv_helper_llm,
+            )
+            chunks.extend(extra_chunks)
+            ocr_pages_count = sum(1 for p in pages if getattr(p, "used_ocr", False))
+            doc.coverage_report = {
+                "pages": len(pages),
+                "chunks": len(chunks),
+                "tables": cov_counts["tables"],
+                "figures_analysed": 0,
+                "kv_records": cov_counts["kv_records"],
+                "ocr_pages": ocr_pages_count,
+            }
+
             from app.config import get_settings
 
             cfg = get_settings()
@@ -228,6 +260,22 @@ async def ingest_document(document_id: str) -> None:
                                 await upsert_document_chunks(
                                     None, doc.id, chunks + fig_chunks, doc_hash=doc_sig
                                 )
+                                async with factory() as bg_db:
+                                    bg_doc = (
+                                        await bg_db.execute(
+                                            select(Document).where(Document.id == doc.id)
+                                        )
+                                    ).scalar_one_or_none()
+                                    if bg_doc is not None:
+                                        cov = dict(bg_doc.coverage_report or {})
+                                        cov["figures_analysed"] = len(fig_chunks)
+                                        cov["chunks"] = len(chunks) + len(fig_chunks)
+                                        bg_doc.coverage_report = cov
+                                        n_fig = len(fig_chunks)
+                                        bg_doc.stage = (
+                                            f"indexed (figures analysed: {n_fig}/{n_fig})"
+                                        )
+                                        await bg_db.commit()
                         except Exception as exc:
                             logger.warning("bg_figure_extraction_failed", error=str(exc))
 

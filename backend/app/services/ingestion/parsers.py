@@ -131,6 +131,7 @@ class ParsedPage:
     text: str
     section_title: str | None = None
     tables: list[str] = field(default_factory=list)
+    used_ocr: bool = False
 
 
 def _ocr_pixmap(pix_bytes: bytes) -> str:
@@ -171,6 +172,7 @@ def parse_pdf(
             if on_page is not None and (idx == 1 or idx % 10 == 0 or idx == total_pages):
                 on_page(idx, total_pages)
 
+    ocr_used_pages: set[int] = set()
     if ocr_targets:
         with ThreadPoolExecutor(max_workers=min(4, len(ocr_targets))) as pool:
             ocr_results = list(pool.map(lambda item: (item[0], _ocr_pixmap(item[1])), ocr_targets))
@@ -178,6 +180,7 @@ def parse_pdf(
             if ocr_text:
                 idx, _old_text, tables_md = raw_pages[page_pos]
                 raw_pages[page_pos] = (idx, ocr_text, tables_md)
+                ocr_used_pages.add(idx)
 
     # Strip repeated headers and footers across multi-page PDFs
     first_lines: Counter[str] = Counter()
@@ -213,7 +216,14 @@ def parse_pdf(
             cleaned_text = (
                 f"{cleaned_text}\n\n{table_block}".strip() if cleaned_text else table_block
             )
-        pages.append(ParsedPage(page_number=idx, text=cleaned_text, tables=tables_md))
+        pages.append(
+            ParsedPage(
+                page_number=idx,
+                text=cleaned_text,
+                tables=tables_md,
+                used_ocr=(idx in ocr_used_pages),
+            )
+        )
     return pages
 
 

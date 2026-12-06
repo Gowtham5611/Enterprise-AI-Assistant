@@ -327,6 +327,16 @@ export default function DocumentsPage() {
                   <p className="text-xs text-muted-foreground">
                     {previewDoc.page_count} page(s) · {previewDoc.status}
                   </p>
+                  {previewDoc.coverage_report && (
+                    <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+                      <span>Pages: {previewDoc.coverage_report.pages ?? previewDoc.page_count}</span>
+                      <span>Chunks: {previewDoc.coverage_report.chunks ?? 0}</span>
+                      <span>Tables: {previewDoc.coverage_report.tables ?? 0}</span>
+                      <span>Figures: {previewDoc.coverage_report.figures_analysed ?? 0}</span>
+                      <span>KV: {previewDoc.coverage_report.kv_records ?? 0}</span>
+                      <span>OCR: {previewDoc.coverage_report.ocr_pages ?? 0}</span>
+                    </div>
+                  )}
                 </div>
                 <Button
                   variant="ghost"
