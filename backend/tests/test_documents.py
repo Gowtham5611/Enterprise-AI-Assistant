@@ -186,7 +186,8 @@ async def test_document_upload_list_preview_delete_api(
     with (
         patch("app.api.documents.storage.upload_bytes") as mock_upload,
         patch("app.api.documents.storage.delete_object") as mock_del,
-        patch("app.api.documents.process_document_task.delay") as mock_delay,
+        patch("app.api.documents._ensure_worker_ready"),
+        patch("app.api.documents._enqueue_ingestion") as mock_delay,
     ):
         mock_upload.return_value = "key"
         mock_delay.return_value = MagicMock()

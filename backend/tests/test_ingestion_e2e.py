@@ -198,7 +198,8 @@ async def test_multi_sheet_xlsx_upload_and_clean_delete(
     with (
         patch("app.api.documents.storage.upload_bytes") as m_up,
         patch("app.api.documents.storage.delete_object") as m_del,
-        patch("app.api.documents.process_document_task.delay"),
+        patch("app.api.documents._ensure_worker_ready"),
+        patch("app.api.documents._enqueue_ingestion"),
     ):
         res = await client.post(
             "/api/v1/documents/upload",
