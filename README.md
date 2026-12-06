@@ -85,8 +85,8 @@ Enterprise AI Knowledge & Research Assistant is a distributed platform that lets
 - Prompt-injection stripping on retrieved text, optional PII masking, and an async post-streaming faithfulness verifier that checks claims against the cited chunks.
 
 ### 4. Role-Based Document Permissions
-- Visibility levels `private | department | company | custom_roles`, enforced in one place and reused by PostgreSQL/SQLite queries, Qdrant payload filters, the semantic cache, MCP tools, Knowledge Graph explorer, Text-to-SQL datasets, and LangGraph agents.
-- Roles `admin`, `manager`, `employee`. An employee can never retrieve a restricted chunk.
+- Visibility levels `private | department | company | custom_roles` (**new uploads default to `private`**), enforced in one place (`apply_document_access_filter` & `build_qdrant_permission_filter`) and reused by PostgreSQL/SQLite queries, Qdrant payload filters, the semantic cache (with immediate version invalidation on permission changes), MCP tools, Knowledge Graph explorer, Text-to-SQL datasets, and LangGraph agents.
+- Roles `admin`, `manager`, `employee`. Non-admins see only their own documents plus documents shared with them; only `admin` sees all documents and the **Owner** column on `/documents`.
 
 ### 5. Multi-Agent Research (`/research`, `/agents`)
 - LangGraph graph: `supervisor → {research, doc_analysis, data_analysis, report} → supervisor → END`.
@@ -291,9 +291,9 @@ make eval
 
 | Check | Result | Conditions |
 |---|---|---|
-| FedSecureAI 40-question QA pass rate | **36 / 40 (90.00%)** overall; **20 / 20 (100.00%)** dev; **16 / 20 (80.00%)** held-out; **5 / 5 (100%)** unanswerable | `docs/QA_EVAL.md` (`gemini-3.5-flash-lite` + `bge-small` + `bge-reranker-base`, 0 placeholder/raw-chunk answers) |
-| FedSecureAI retrieval Recall@5 / MRR@10 | **100.00% Recall@5**, **0.9611 MRR@10** (ablation); **96.67% (29 / 30)** in QA run | `docs/EVALUATION.md`, `docs/QA_EVAL.md` |
-| Chat latency (eval suite / live SSE) | **18,878 ms** median first-token, **19,246 ms** median total (includes 4.5s 15-RPM sleep); **10,047 ms** live SSE `/api/v1/chat` | `docs/PERFORMANCE.md` (CPU ONNX reranking + Gemini Free Tier) |
+| FedSecureAI 60-question QA v2 pass rate | **57 / 60 (95.00%)** overall; **30 / 31 (96.77%)** dev; **27 / 29 (93.10%)** held-out; **10 / 10 (100%)** unanswerable | `docs/QA_EVAL.md` (`gemini-3.5-flash-lite` + `bge-small` + `bge-reranker-base`, 0 placeholder/raw-chunk answers) |
+| FedSecureAI retrieval Recall@5 / MRR@10 | **100.00% Recall@5** (45 / 45 QA v2; 0.9611 MRR@10 ablation) | `docs/QA_EVAL.md`, `docs/EVALUATION.md` |
+| Concise vs Detailed latency & depth | `concise`: **21,259 ms** med FT / **21,487 ms** total (**20** words med); `detailed`: **24,681 ms** med FT / **26,423 ms** total (**219** words med) | `docs/PERFORMANCE.md` (CPU ONNX reranking across 60 sequential runs) |
 | Document ingestion throughput (DEV MODE) | **17.86 s** for 56-page PDF (~3 MB); **2.22 s** for `.txt`; **< 0.2 s** duplicate SHA-256 skip | `docs/PERFORMANCE.md` |
 
 ---

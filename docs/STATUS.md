@@ -1,14 +1,12 @@
-# Project Milestone Status (2026-12-06)
+# Project Milestone Status (2026-12-06 — Final Pass)
 
 | Milestone | Status | Notes & Evidence |
 | --- | --- | --- |
-| **M0: Stabilize & Run** | **DONE (DEV MODE)** / Docker **BLOCKED** | `scripts/start.ps1`, `make dev`, `DEV MODE` UI banner, SSE `401` auto-refresh, `/api/v1/health/deep` (HTTP 200), and hash-based reindex skip all verified. Docker Desktop daemon (`//./pipe/docker_engine`) is not running on this host, so `docker compose up --build` is marked BLOCKED. |
-| **M1: Latency Optimization** | **DONE** | `gemini-3.5-flash-lite` helper + answer model, single-call follow-up rewrite/classify (0 LLM calls on first turn), `fastembed` ONNX reranker capped at 16 candidates, warm startup models, 512-entry query embedding cache, SSE token streaming, async post-streaming verifier, per-stage `timings`. Measured in `docs/PERFORMANCE.md`. |
-| **M2: Correctness Foundations** | **DONE** | Removed all question/word-specific hacks; 500–700 token section-prefixed PDF chunking; placeholder down-weighting; version-conflict citations; `Concise`/`Detailed` UI toggle; explicit error on LLM unavailability. |
-| **M3: Contextual Retrieval** | **DONE** | `CONTEXTUAL_RETRIEVAL=true` prepends cached 1-sentence LLM context to `search_text` while keeping `text` clean. |
-| **M4: Multimodal RAG** | **DONE** | PyMuPDF figure extraction + Gemini Vision descriptions + `/api/v1/documents/{id}/figures/{name}` + UI citation image rendering. |
-| **M5: GraphRAG** | **DONE** | NetworkX graph with mandatory verbatim `quote` + `page`, permission-filtered `/api/v1/admin/graph` and `/admin/graph` UI. |
-| **M6: Text-to-SQL + RAG** | **DONE** | `sqlglot` AST-validated read-only `SELECT` over CSV/XLSX datasets, `/api/v1/datasets`, SQL + table rendering in chat UI, `employees_leaves.csv` sample dataset. |
-| **M7: QA Eval & Ablation** | **DONE** | `docs/QA_EVAL.md`: 36/40 (90.00%) overall, 20/20 (100.00%) dev, 16/20 (80.00%) held-out, 5/5 (100.00%) unanswerable, 0 placeholder/raw-chunk answers. `docs/EVALUATION.md`: 100.00% Recall@5, 0.9611 MRR@10. |
-| **M8: Quality Gates & Docs** | **DONE** | `ruff check` (0 errors), `pytest` (38/38 passed), `tsc --noEmit` (0 errors), `npm run lint` (0 warnings/errors), `vitest` (3/3 passed), `next build` (20/20 routes), live API E2E verified. Interactive browser screenshots skipped (Chrome remote debugging / Playwright not installed). |
-| **M9: Git & Release** | **IN PROGRESS** | `.gitignore` check, secret scan, commit, push to `origin main`, and tag `v1.1.0`. |
+| **M1: Permissions & Isolation** | **DONE** | Private default on upload; unified RBAC across SQL/Qdrant/cache; immediate `invalidate_semantic_cache` + Qdrant `set_payload`; admin-only `Owner` column; Alembic migration `0004` + `scripts/cleanup_duplicates.py`; `test_permissions_isolation.py` + `e2e/two_user_isolation.spec.ts`. |
+| **M2: Complete Document Understanding** | **DONE** | Page-level records, verbatim-grounded KV records (`kv_extractor.py`), document-derived glossary, fuzzy token match, pure-Python table extractor (33 tables on `FINAL_REPORT.pdf`), Vision figure analysis (8 figures), `coverage_report` + UI drawer, `test_m2_understanding.py`. |
+| **M3: Answer Quality & Modes** | **DONE** | Concise vs Detailed depth/prompts/cache separation (`test_m3_modes_citations.py`), broader auto-retry before refusal, cited-only source chips (`filter_citations_used`), non-destructive verifier warning, clean Unicode LaTeX math (`lib/math.ts`) + Markdown tables. |
+| **M4: Chat Responsiveness** | **DONE** | Immediate input clear + user bubble + streaming placeholder, sticky auto-scroll, SSE `status` events (`searching documents -> reading pages -> writing answer`), Stop button. |
+| **M5: Real PDF Preview** | **DONE** | Range-enabled `/api/v1/documents/{id}/file`, `DocumentViewer` with native PDF `#page=&zoom=` preview + Extracted Text tab wired into `/documents` and `/chat` citations. |
+| **M6: Report Generation & Download** | **DONE** | `exporter.py` renders structured DOCX/PDF tables, bullets, page numbers, zero raw markdown (`test_m6_reports.py` passed), plus Markdown export in `/research`. |
+| **M7: 60-Question QA v2** | **DONE** | `docs/QA_EVAL.md`: 57/60 (95.00%) overall, 30/31 (96.77%) dev, 27/29 (93.10%) held-out, 100.00% Recall@5 (45/45), 10/10 unanswerable refusal, concise=20w vs detailed=219w. |
+| **M8: Quality Gates & Git** | **IN PROGRESS** | Full `ruff`, `pytest`, `tsc`, `eslint`, `vitest`, `next build`, secret scan, commit & push `v1.0.2`. Docker & Playwright live screenshots unverified on this host. |
