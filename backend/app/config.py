@@ -1,0 +1,114 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Centralized application settings."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    APP_NAME: str = "Enterprise AI Knowledge & Research Assistant"
+    ENVIRONMENT: str = "development"
+    DEBUG: bool = False
+    LOG_LEVEL: str = "INFO"
+    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    # Database
+    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/enterprise_ai"
+
+    # Redis
+    REDIS_URL: str = "redis://localhost:6379/0"
+
+    # Qdrant
+    QDRANT_URL: str = "http://localhost:6333"
+    QDRANT_COLLECTION: str = "enterprise_chunks"
+
+    # MinIO
+    MINIO_ENDPOINT: str = "localhost:9000"
+    MINIO_ACCESS_KEY: str = "minioadmin"
+    MINIO_SECRET_KEY: str = "minioadmin"
+    MINIO_BUCKET: str = "enterprise-docs"
+    MINIO_SECURE: bool = False
+
+    # Auth & Security
+    JWT_SECRET_KEY: str = "dev-insecure-secret-key-change-in-production-64-chars-minimum"
+    JWT_PREVIOUS_SECRET_KEY: str = ""
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    RATE_LIMIT_PER_MINUTE: int = 120
+    LOGIN_MAX_FAILURES: int = 5
+    LOGIN_LOCKOUT_SECONDS: int = 300
+    ALLOW_LOCAL_FALLBACKS: bool = False
+    MONTHLY_TOKEN_LIMIT_PER_USER: int = 1_000_000
+
+    # LLM
+    LLM_PROVIDER: Literal["ollama", "gemini", "openai", "mock"] = "ollama"
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "llama3.2:3b"
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.0-flash"
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = "gpt-4o-mini"
+
+    # Embeddings & Reranker
+    EMBEDDING_PROVIDER: Literal["local", "openai", "gemini"] = "local"
+    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
+    RERANKER_MODEL: str = "BAAI/bge-reranker-base"
+
+    # RAG & Guardrails
+    RETRIEVAL_TOP_K_CANDIDATES: int = 40
+    RERANK_TOP_K: int = 8
+    RETRIEVAL_SCORE_THRESHOLD: float = 0.25
+    SEMANTIC_CACHE_THRESHOLD: float = 0.95
+    SEMANTIC_CACHE_TTL_SECONDS: int = 3600
+    PII_MASKING_ENABLED: bool = False
+    FAITHFULNESS_THRESHOLD: float = 0.70
+
+    # Training & Promotion
+    PROMOTION_MIN_DELTA: float = 0.02
+    MAX_FAITHFULNESS_REGRESSION: float = 0.02
+
+    # Optional Observability
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+
+    # Sandbox
+    SANDBOX_TIMEOUT_SECONDS: int = 5
+    UPLOAD_MAX_SIZE_MB: int = 50
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached settings instance."""
+    return Settings()
+
+
+def validate_runtime_settings(settings: Settings | None = None) -> None:
+    """Validate required environment variables and refuse insecure defaults in production."""
+    cfg = settings or get_settings()
+    if cfg.ENVIRONMENT.lower() == "production":
+        if (
+            not cfg.JWT_SECRET_KEY
+            or "dev-insecure" in cfg.JWT_SECRET_KEY
+            or "replace-this" in cfg.JWT_SECRET_KEY
+            or len(cfg.JWT_SECRET_KEY) < 32
+        ):
+            raise RuntimeError(
+                "Invalid JWT_SECRET_KEY for production: must be >= 32 chars and non-default."
+            )
+        if cfg.MINIO_SECRET_KEY == "minioadmin":
+            raise RuntimeError(
+                "Invalid MINIO_SECRET_KEY for production: cannot use default 'minioadmin'."
+            )
+        if cfg.ALLOW_LOCAL_FALLBACKS:
+            raise RuntimeError("ALLOW_LOCAL_FALLBACKS must be false in production.")

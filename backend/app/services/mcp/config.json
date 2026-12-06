@@ -1,0 +1,27 @@
+{
+  "servers": [
+    {
+      "name": "enterprise-rag",
+      "transport": "in-process",
+      "command": "python",
+      "args": ["-m", "app.services.mcp.server", "--transport", "stdio"],
+      "enabled": true,
+      "description": "Internal permission-aware document search, calculation, and report generation tools"
+    },
+    {
+      "name": "filesystem-sandbox",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/mcp-sandbox"],
+      "enabled": false,
+      "description": "Optional sandboxed filesystem server restricted to /tmp/mcp-sandbox"
+    },
+    {
+      "name": "web-search",
+      "transport": "http",
+      "url": "http://localhost:8090/mcp",
+      "enabled": false,
+      "description": "Optional external web-search MCP server"
+    }
+  ]
+}

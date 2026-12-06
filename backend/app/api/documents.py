@@ -1,0 +1,402 @@
+"""Document upload, listing, permissions, download, and preview endpoints."""
+
+import io
+import re
+import uuid
+import zipfile
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.config import get_settings
+from app.core.errors import AppError, ForbiddenError, NotFoundError
+from app.core.logging import get_logger
+from app.core.rate_limit import get_client_ip
+from app.db.models import AuditLog, Document, DocumentAccess, User
+from app.deps import get_current_user, get_db, rate_limit_user
+from app.schemas.common import MessageResponse, PaginatedResponse
+from app.schemas.document import (
+    DocumentOut,
+    DocumentPageOut,
+    DocumentUpdateRequest,
+    VisibilityType,
+)
+from app.services import storage
+from app.services.permissions import apply_document_access_filter, can_access_document
+from app.workers.tasks import process_document_task
+
+router = APIRouter(prefix="/documents", tags=["documents"])
+logger = get_logger(__name__)
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".csv", ".txt", ".md"}
+MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+MAX_ZIP_RATIO = 100
+
+
+def validate_file_magic_and_safety(data: bytes, ext: str, filename: str) -> None:
+    """Validate uploaded file bytes by magic signature and protect against zip bombs."""
+    if ext == ".pdf":
+        if not data.startswith(b"%PDF-"):
+            raise AppError(
+                f"File '{filename}' does not have a valid PDF signature",
+                code="INVALID_FILE_SIGNATURE",
+            )
+    elif ext in {".docx", ".xlsx"}:
+        if not data.startswith(b"PK\x03\x04"):
+            raise AppError(
+                f"File '{filename}' does not have a valid Office OpenXML signature",
+                code="INVALID_FILE_SIGNATURE",
+            )
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                total_uncompressed = sum(info.file_size for info in zf.infolist())
+                if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise AppError(
+                        f"File '{filename}' uncompressed contents exceed safety limit",
+                        code="ZIP_BOMB_DETECTED",
+                    )
+                if len(data) > 0 and (total_uncompressed / len(data)) > MAX_ZIP_RATIO:
+                    raise AppError(
+                        f"File '{filename}' compression ratio exceeds safety limit",
+                        code="ZIP_BOMB_DETECTED",
+                    )
+        except zipfile.BadZipFile as exc:
+            raise AppError(
+                f"File '{filename}' is a corrupted archive",
+                code="CORRUPTED_FILE",
+            ) from exc
+    elif ext == ".xls":
+        if not (data.startswith(b"\xd0\xcf\x11\xe0") or data.startswith(b"PK\x03\x04")):
+            raise AppError(
+                f"File '{filename}' does not have a valid XLS signature",
+                code="INVALID_FILE_SIGNATURE",
+            )
+    elif ext in {".csv", ".txt", ".md"}:
+        if b"\x00" in data[:4096]:
+            raise AppError(
+                f"File '{filename}' appears to be binary rather than text",
+                code="INVALID_FILE_SIGNATURE",
+            )
+
+
+def sanitize_filename(filename: str) -> str:
+    """Sanitize uploaded filename against path traversal and unsafe characters."""
+    base = Path(filename or "untitled.txt").name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
+    if not cleaned:
+        cleaned = "document.txt"
+    return cleaned[:200]
+
+
+def _enqueue_ingestion(doc_id: uuid.UUID) -> None:
+    settings = get_settings()
+    if settings.ALLOW_LOCAL_FALLBACKS:
+        import asyncio
+
+        from app.services.ingestion.pipeline import ingest_document
+
+        asyncio.create_task(ingest_document(str(doc_id)))
+        return
+    try:
+        process_document_task.delay(str(doc_id))
+    except Exception as exc:
+        logger.warning("celery_enqueue_failed", document_id=str(doc_id), error=str(exc))
+
+
+async def _get_doc_or_404(db: AsyncSession, doc_id: uuid.UUID) -> Document:
+    result = await db.execute(
+        select(Document)
+        .options(selectinload(Document.access_entries))
+        .where(Document.id == doc_id)
+    )
+    doc = result.scalar_one_or_none()
+    if doc is None:
+        raise NotFoundError("Document not found")
+    return doc
+
+
+@router.post(
+    "/upload",
+    response_model=list[DocumentOut],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_user)],
+)
+async def upload_documents(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    visibility: VisibilityType = Form("private"),
+    department: str | None = Form(None),
+    folder: str = Form("/"),
+    tags: str = Form(""),
+    allowed_roles: str = Form(""),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[DocumentOut]:
+    """Upload one or more documents, store in MinIO, and queue ingestion."""
+    settings = get_settings()
+    max_bytes = settings.UPLOAD_MAX_SIZE_MB * 1024 * 1024
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    role_list = [r.strip() for r in allowed_roles.split(",") if r.strip()]
+    target_dept = (department or current_user.department).strip()
+
+    created_docs: list[Document] = []
+    for upload in files:
+        safe_name = sanitize_filename(upload.filename or "file.txt")
+        ext = Path(safe_name).suffix.lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise AppError(
+                f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+                code="UNSUPPORTED_FILE_TYPE",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = await upload.read()
+        if len(data) == 0:
+            raise AppError(f"File '{safe_name}' is empty", code="EMPTY_FILE")
+        if len(data) > max_bytes:
+            raise AppError(
+                f"File '{safe_name}' exceeds {settings.UPLOAD_MAX_SIZE_MB} MB limit",
+                code="FILE_TOO_LARGE",
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        validate_file_magic_and_safety(data, ext, safe_name)
+
+        doc_id = uuid.uuid4()
+        storage_key = f"{current_user.id}/{doc_id}/{safe_name}"
+        mime = upload.content_type or "application/octet-stream"
+        storage.upload_bytes(storage_key, data, mime)
+
+        doc = Document(
+            id=doc_id,
+            owner_id=current_user.id,
+            filename=safe_name,
+            mime=mime,
+            size=len(data),
+            status="queued",
+            visibility=visibility,
+            department=target_dept,
+            tags=tag_list,
+            folder=folder.strip() or "/",
+            storage_key=storage_key,
+        )
+        db.add(doc)
+        await db.flush()
+
+        if visibility == "custom_roles":
+            for role_name in role_list:
+                db.add(DocumentAccess(document_id=doc.id, role=role_name))
+
+        db.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="document.upload",
+                resource_type="document",
+                resource_id=str(doc.id),
+                details={"filename": safe_name, "visibility": visibility, "size": len(data)},
+                ip_address=get_client_ip(request),
+            )
+        )
+        created_docs.append(doc)
+
+    await db.commit()
+    for doc in created_docs:
+        _enqueue_ingestion(doc.id)
+
+    # Reload with access_entries
+    reloaded: list[DocumentOut] = []
+    for doc in created_docs:
+        loaded = await _get_doc_or_404(db, doc.id)
+        reloaded.append(DocumentOut.model_validate(loaded))
+    return reloaded
+
+
+@router.get("", response_model=PaginatedResponse[DocumentOut])
+async def list_documents(
+    status_filter: str | None = Query(None, alias="status"),
+    folder: str | None = Query(None),
+    tag: str | None = Query(None),
+    search: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[DocumentOut]:
+    """List documents visible to the current user with filtering and pagination."""
+    stmt = select(Document).options(selectinload(Document.access_entries))
+    stmt = apply_document_access_filter(stmt, current_user)
+
+    if status_filter:
+        stmt = stmt.where(Document.status == status_filter)
+    if folder:
+        stmt = stmt.where(Document.folder == folder)
+    if search:
+        stmt = stmt.where(Document.filename.ilike(f"%{search.strip()}%"))
+
+    all_matching = (await db.execute(stmt.order_by(Document.created_at.desc()))).scalars().all()
+    if tag:
+        all_matching = [d for d in all_matching if tag in (d.tags or [])]
+
+    total = len(all_matching)
+    start = (page - 1) * page_size
+    items = all_matching[start : start + page_size]
+
+    return PaginatedResponse(
+        items=[DocumentOut.model_validate(d) for d in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/{doc_id}", response_model=DocumentOut)
+async def get_document(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentOut:
+    """Get metadata for a single document."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to view this document")
+    return DocumentOut.model_validate(doc)
+
+
+@router.patch("/{doc_id}", response_model=DocumentOut)
+async def update_document(
+    doc_id: uuid.UUID,
+    payload: DocumentUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentOut:
+    """Update document visibility, tags, folder, or explicit role/user access."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if current_user.role != "admin" and doc.owner_id != current_user.id:
+        raise ForbiddenError("Only the document owner or an admin can update permissions")
+
+    if payload.visibility is not None:
+        doc.visibility = payload.visibility
+    if payload.department is not None:
+        doc.department = payload.department.strip()
+    if payload.tags is not None:
+        doc.tags = payload.tags
+    if payload.folder is not None:
+        doc.folder = payload.folder.strip() or "/"
+
+    if payload.allowed_roles is not None or payload.allowed_user_ids is not None:
+        for existing in list(doc.access_entries):
+            await db.delete(existing)
+        await db.flush()
+        for role_name in payload.allowed_roles or []:
+            db.add(DocumentAccess(document_id=doc.id, role=role_name))
+        for uid in payload.allowed_user_ids or []:
+            db.add(DocumentAccess(document_id=doc.id, user_id=uid))
+
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="document.update",
+            resource_type="document",
+            resource_id=str(doc.id),
+            details={"visibility": doc.visibility, "department": doc.department},
+            ip_address=get_client_ip(request),
+        )
+    )
+    await db.commit()
+    updated = await _get_doc_or_404(db, doc_id)
+    return DocumentOut.model_validate(updated)
+
+
+@router.delete("/{doc_id}", response_model=MessageResponse)
+async def delete_document(
+    doc_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    """Delete a document from MinIO, Qdrant, and PostgreSQL."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if current_user.role != "admin" and doc.owner_id != current_user.id:
+        raise ForbiddenError("Only the document owner or an admin can delete this document")
+
+    storage.delete_object(doc.storage_key)
+
+    try:
+        from app.services.retrieval.vector_store import delete_document_vectors
+
+        await delete_document_vectors(doc.id)
+    except ImportError:
+        pass
+
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="document.delete",
+            resource_type="document",
+            resource_id=str(doc.id),
+            details={"filename": doc.filename},
+            ip_address=get_client_ip(request),
+        )
+    )
+    await db.delete(doc)
+    await db.commit()
+    return MessageResponse(message="Document deleted")
+
+
+@router.post("/{doc_id}/reprocess", response_model=DocumentOut)
+async def reprocess_document(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentOut:
+    """Re-queue an existing document for parsing, chunking, and embedding."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if current_user.role != "admin" and doc.owner_id != current_user.id:
+        raise ForbiddenError("Only the document owner or an admin can reprocess this document")
+
+    doc.status = "queued"
+    doc.error = None
+    await db.commit()
+    _enqueue_ingestion(doc.id)
+    return DocumentOut.model_validate(await _get_doc_or_404(db, doc_id))
+
+
+@router.get("/{doc_id}/download")
+async def download_document(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Download the original document file."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to download this document")
+
+    data = storage.download_bytes(doc.storage_key)
+    return Response(
+        content=data,
+        media_type=doc.mime,
+        headers={"Content-Disposition": f'attachment; filename="{doc.filename}"'},
+    )
+
+
+@router.get("/{doc_id}/pages", response_model=list[DocumentPageOut])
+async def get_document_pages(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[DocumentPageOut]:
+    """Return extracted text pages for preview."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to view this document")
+
+    return [DocumentPageOut(**p) for p in (doc.extracted_pages or [])]
+
+
+# Keep unused import check clean
+_ = func.count

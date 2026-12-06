@@ -1,0 +1,51 @@
+"""Run the FastAPI backend locally with SQLite, FakeRedis, in-memory Qdrant, and seeded demo data."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKEND_DIR = ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(BACKEND_DIR / 'local_demo.db').as_posix()}")
+os.environ.setdefault("QDRANT_URL", "memory://")
+os.environ.setdefault("MINIO_ENDPOINT", "local")
+# Do NOT force ALLOW_LOCAL_FALLBACKS=true or LLM_PROVIDER=mock by default;
+# use real embeddings + configured LLM (Ollama / Gemini / OpenAI) unless explicitly overridden.
+
+import fakeredis.aioredis  # noqa: E402
+import uvicorn  # noqa: E402
+from scripts.reindex import reindex_all  # noqa: E402
+from scripts.seed import main as seed_main  # noqa: E402
+
+from app.db.session import Base, get_engine  # noqa: E402
+from app.deps import get_redis, set_redis_client  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+async def _init() -> None:
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    fake_r = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    set_redis_client(fake_r)
+
+    async def _override_redis():
+        return fake_r
+
+    app.dependency_overrides[get_redis] = _override_redis
+    await seed_main()
+    await reindex_all()
+
+
+if __name__ == "__main__":
+    asyncio.run(_init())
+    uvicorn.run(app, host="127.0.0.1", port=8000)

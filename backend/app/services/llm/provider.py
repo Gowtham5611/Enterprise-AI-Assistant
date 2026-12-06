@@ -1,0 +1,276 @@
+"""LLM provider abstraction supporting Ollama (default), Gemini, OpenAI, and Mock."""
+
+from __future__ import annotations
+
+import json
+import re
+from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator
+
+import httpx
+
+from app.config import get_settings
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+
+class LLMProvider(ABC):
+    """Abstract interface for chat completion and streaming."""
+
+    model_name: str = "unknown"
+
+    @abstractmethod
+    async def generate(self, system_prompt: str, user_prompt: str) -> str:
+        """Generate a complete response."""
+
+    @abstractmethod
+    async def stream_generate(
+        self, system_prompt: str, user_prompt: str
+    ) -> AsyncGenerator[str, None]:
+        """Yield response tokens incrementally."""
+
+
+class OllamaProvider(LLMProvider):
+    """Local Ollama chat API provider."""
+
+    def __init__(self, base_url: str, model: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model_name = model
+
+    async def generate(self, system_prompt: str, user_prompt: str) -> str:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            res = await client.post(
+                f"{self.base_url}/api/chat",
+                json={
+                    "model": self.model_name,
+                    "stream": False,
+                    "options": {"temperature": 0.1},
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                },
+            )
+            res.raise_for_status()
+            return str(res.json().get("message", {}).get("content", ""))
+
+    async def stream_generate(
+        self, system_prompt: str, user_prompt: str
+    ) -> AsyncGenerator[str, None]:
+        async with (
+            httpx.AsyncClient(timeout=120.0) as client,
+            client.stream(
+                "POST",
+                f"{self.base_url}/api/chat",
+                json={
+                    "model": self.model_name,
+                    "stream": True,
+                    "options": {"temperature": 0.1},
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                },
+            ) as res,
+        ):
+            res.raise_for_status()
+            async for line in res.aiter_lines():
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                content = data.get("message", {}).get("content")
+                if content:
+                    yield str(content)
+                if data.get("done"):
+                    break
+
+
+class OpenAIProvider(LLMProvider):
+    """OpenAI chat completions provider."""
+
+    def __init__(self, api_key: str, model: str) -> None:
+        self.api_key = api_key
+        self.model_name = model
+
+    async def generate(self, system_prompt: str, user_prompt: str) -> str:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            res = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model_name,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.1,
+                },
+            )
+            res.raise_for_status()
+            return str(res.json()["choices"][0]["message"]["content"])
+
+    async def stream_generate(
+        self, system_prompt: str, user_prompt: str
+    ) -> AsyncGenerator[str, None]:
+        async with (
+            httpx.AsyncClient(timeout=90.0) as client,
+            client.stream(
+                "POST",
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model_name,
+                    "stream": True,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.1,
+                },
+            ) as res,
+        ):
+            res.raise_for_status()
+            async for line in res.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                payload = line[6:].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(payload)
+                    delta = chunk["choices"][0]["delta"].get("content")
+                    if delta:
+                        yield str(delta)
+                except Exception:
+                    continue
+
+
+class GeminiProvider(LLMProvider):
+    """Google Gemini provider via google-genai."""
+
+    def __init__(self, api_key: str, model: str) -> None:
+        self.api_key = api_key
+        self.model_name = model
+
+    async def generate(self, system_prompt: str, user_prompt: str) -> str:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=self.api_key)
+        resp = client.models.generate_content(
+            model=self.model_name,
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.1,
+            ),
+        )
+        return str(resp.text or "")
+
+    async def stream_generate(
+        self, system_prompt: str, user_prompt: str
+    ) -> AsyncGenerator[str, None]:
+        text = await self.generate(system_prompt, user_prompt)
+        for token in text.split(" "):
+            yield token + " "
+
+
+class MockLLMProvider(LLMProvider):
+    """Deterministic context-grounded LLM used in unit tests and offline evaluation."""
+
+    def __init__(self) -> None:
+        self.model_name = "mock-llm"
+
+    async def generate(self, system_prompt: str, user_prompt: str) -> str:
+        if (
+            "factual consistency evaluator" in system_prompt
+            or "factual consistency evaluator" in user_prompt
+        ):
+            return '{"faithful": true, "score": 0.95, "reason": "Supported by context."}'
+        if "standalone search query" in user_prompt:
+            match = re.search(r"Latest question:\s*(.+)", user_prompt)
+            return match.group(1).strip() if match else user_prompt
+        if "alternative search paraphrases" in user_prompt:
+            return "company leave policy\nannual paid leave allowance\nemployee vacation days"
+
+        # Extract first source tag and relevant sentence(s) from Context:
+        src_match = re.search(
+            r"\[([^\]]+,\s*page\s*\d+)\]\s*\n(.*?)(?:\n---\n|\n\nQuestion:|\Z)",
+            user_prompt,
+            re.DOTALL,
+        )
+        if not src_match:
+            return "I could not find this in the available documents."
+        cite = src_match.group(1).replace("page ", "")
+        body = " ".join(src_match.group(2).strip().split())
+        q_match = re.search(r"Question:\s*(.+)", user_prompt)
+        q_words = set(re.findall(r"[a-z0-9]{3,}", (q_match.group(1) if q_match else "").lower()))
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", body) if s.strip()]
+        best = max(
+            sentences,
+            key=lambda s: sum(1 for w in q_words if w in s.lower()),
+            default=body[:300],
+        )
+        return f"Based on the available documents: {best} [{cite}]"
+
+    async def stream_generate(
+        self, system_prompt: str, user_prompt: str
+    ) -> AsyncGenerator[str, None]:
+        full = await self.generate(system_prompt, user_prompt)
+        for word in full.split(" "):
+            yield word + " "
+
+
+def get_llm_provider() -> LLMProvider:
+    """Return the configured LLM provider; fail clearly if unavailable unless fallbacks enabled."""
+    settings = get_settings()
+    if settings.LLM_PROVIDER == "mock":
+        if not settings.ALLOW_LOCAL_FALLBACKS:
+            raise RuntimeError(
+                "LLM not available: start Ollama or set GEMINI_API_KEY "
+                "(LLM_PROVIDER=mock requires ALLOW_LOCAL_FALLBACKS=true)."
+            )
+        return MockLLMProvider()
+    if settings.LLM_PROVIDER == "openai":
+        if not settings.OPENAI_API_KEY:
+            raise RuntimeError("LLM not available: LLM_PROVIDER=openai requires OPENAI_API_KEY.")
+        return OpenAIProvider(settings.OPENAI_API_KEY, settings.OPENAI_MODEL)
+    if settings.LLM_PROVIDER == "gemini":
+        if not settings.GEMINI_API_KEY:
+            raise RuntimeError("LLM not available: LLM_PROVIDER=gemini requires GEMINI_API_KEY.")
+        return GeminiProvider(settings.GEMINI_API_KEY, settings.GEMINI_MODEL)
+    return OllamaProvider(settings.OLLAMA_BASE_URL, settings.OLLAMA_MODEL)
+
+
+async def check_llm_available() -> tuple[bool, str, str]:
+    """Return (available, model_name, detail) for the configured LLM provider."""
+    try:
+        provider = get_llm_provider()
+    except RuntimeError as exc:
+        return False, "unavailable", str(exc)
+
+    if isinstance(provider, OllamaProvider):
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(f"{provider.base_url}/api/tags")
+                resp.raise_for_status()
+                models = [m.get("name", "") for m in resp.json().get("models", [])]
+                has_model = any(provider.model_name.split(":")[0] in m for m in models)
+                if not has_model:
+                    return (
+                        False,
+                        provider.model_name,
+                        f"Ollama is running, but model '{provider.model_name}' is not pulled yet.",
+                    )
+                return True, provider.model_name, "ok"
+        except Exception as exc:
+            return (
+                False,
+                provider.model_name,
+                f"LLM not available: start Ollama or set GEMINI_API_KEY ({exc})",
+            )
+    return True, provider.model_name, "ok"
