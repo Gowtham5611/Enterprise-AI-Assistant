@@ -515,6 +515,51 @@ async def download_document(
     )
 
 
+@router.get("/{doc_id}/file")
+async def stream_document_file(
+    doc_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Serve the original uploaded file inline with HTTP Range support for pdf.js."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to view this document")
+
+    data = storage.download_bytes(doc.storage_key)
+    total = len(data)
+    range_hdr = request.headers.get("range")
+    base_headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Disposition": f'inline; filename="{doc.filename}"',
+        "Cache-Control": "private, max-age=60",
+    }
+    if range_hdr and range_hdr.startswith("bytes="):
+        spec = range_hdr[6:].split(",")[0].strip()
+        start_s, _, end_s = spec.partition("-")
+        start = int(start_s) if start_s else 0
+        end = int(end_s) if end_s else max(0, total - 1)
+        end = min(end, max(0, total - 1))
+        if start <= end and start < total:
+            chunk = data[start : end + 1]
+            return Response(
+                content=chunk,
+                status_code=status.HTTP_206_PARTIAL_CONTENT,
+                media_type=doc.mime,
+                headers={
+                    **base_headers,
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Content-Length": str(len(chunk)),
+                },
+            )
+    return Response(
+        content=data,
+        media_type=doc.mime,
+        headers={**base_headers, "Content-Length": str(total)},
+    )
+
+
 @router.get("/{doc_id}/pages", response_model=list[DocumentPageOut])
 async def get_document_pages(
     doc_id: uuid.UUID,

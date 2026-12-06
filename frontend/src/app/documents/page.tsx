@@ -10,6 +10,7 @@ import {
   DocumentsTable,
   type DocumentItem,
 } from "@/components/documents/documents-table";
+import { DocumentViewer } from "@/components/documents/document-viewer";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -346,21 +347,14 @@ export default function DocumentsPage() {
                   <X className="h-4 w-4" />
                 </Button>
               </div>
-              <div className="mt-4 flex-1 space-y-4 overflow-y-auto">
-                {pagesQuery.isLoading && (
-                  <p className="text-sm text-muted-foreground">Loading pages...</p>
-                )}
-                {pagesQuery.data?.map((p) => (
-                  <div key={p.page} className="rounded-md border p-3">
-                    <div className="mb-1 text-xs font-semibold text-primary">
-                      Page {p.page}
-                      {p.section_title ? ` — ${p.section_title}` : ""}
-                    </div>
-                    <pre className="whitespace-pre-wrap font-sans text-xs text-muted-foreground">
-                      {p.text}
-                    </pre>
-                  </div>
-                ))}
+              <div className="mt-4 flex-1 overflow-hidden">
+                <DocumentViewer
+                  documentId={previewDoc.id}
+                  filename={previewDoc.filename}
+                  mime={previewDoc.mime}
+                  pageCount={previewDoc.page_count}
+                  extractedPages={pagesQuery.data ?? []}
+                />
               </div>
             </div>
           </div>

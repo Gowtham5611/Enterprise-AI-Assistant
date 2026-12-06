@@ -20,10 +20,9 @@ import {
   X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import "katex/dist/katex.min.css";
+import { DocumentViewer } from "@/components/documents/document-viewer";
+import { formatLatexMath } from "@/lib/math";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
@@ -149,8 +148,7 @@ export function ChatMessageBubble({
     <div className="flex flex-col gap-2 rounded-xl border bg-card p-4 shadow-sm">
       <div className="prose prose-sm dark:prose-invert max-w-none">
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[rehypeKatex]}
+          remarkPlugins={[remarkGfm]}
           components={{
             table: ({ children }) => (
               <div className="my-2 overflow-x-auto">
@@ -169,7 +167,7 @@ export function ChatMessageBubble({
             ),
           }}
         >
-          {message.content || "..."}
+          {formatLatexMath(message.content || "...")}
         </ReactMarkdown>
       </div>
 
@@ -851,7 +849,7 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
 
           {/* Citation Side Panel */}
           {activeCitation && (
-            <aside className="w-80 shrink-0 flex-col rounded-lg border bg-card p-4 hidden md:flex">
+            <aside className="w-96 shrink-0 flex-col rounded-lg border bg-card p-4 hidden md:flex">
               <div className="flex items-center justify-between border-b pb-3">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">
@@ -869,59 +867,21 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
                   <X className="h-4 w-4" />
                 </Button>
               </div>
-              <div className="mt-3 flex-1 overflow-y-auto text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap space-y-3">
-                <div>
-                  {activeCitation.highlight_end &&
-                  activeCitation.highlight_end > (activeCitation.highlight_start ?? 0) ? (
-                    <>
-                      <span>
-                        {activeCitation.snippet.slice(0, activeCitation.highlight_start ?? 0)}
-                      </span>
-                      <mark className="rounded bg-amber-200/70 px-0.5 text-foreground dark:bg-amber-500/30">
-                        {activeCitation.snippet.slice(
-                          activeCitation.highlight_start ?? 0,
-                          activeCitation.highlight_end
-                        )}
-                      </mark>
-                      <span>
-                        {activeCitation.snippet.slice(activeCitation.highlight_end)}
-                      </span>
-                    </>
-                  ) : (
-                    activeCitation.snippet
-                  )}
+              <div className="mt-3 flex-1 overflow-hidden flex flex-col gap-3">
+                <div className="max-h-28 overflow-y-auto rounded border bg-muted/30 p-2 text-xs text-muted-foreground">
+                  {activeCitation.snippet}
                 </div>
-                {activeCitation.image_path && (
-                  <div className="rounded border bg-background p-2">
-                    <p className="mb-1 font-semibold text-foreground">
-                      Extracted Figure / Table (p.{activeCitation.page})
-                    </p>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={
-                        activeCitation.image_path.startsWith("http")
-                          ? activeCitation.image_path
-                          : `${API_BASE_URL.replace(/\/api\/v1$/, "")}${activeCitation.image_path}`
-                      }
-                      alt={`Figure on page ${activeCitation.page}`}
-                      className="max-h-64 w-full rounded object-contain"
-                    />
-                  </div>
-                )}
-                {(() => {
-                  const exactPage = citationDocQuery.data?.extracted_pages?.find(
-                    (p) => p.page === activeCitation.page
-                  );
-                  if (!exactPage?.text) return null;
-                  return (
-                    <div className="border-t pt-2">
-                      <p className="mb-1 font-semibold text-foreground">
-                        Full Page {activeCitation.page} Text
-                      </p>
-                      <p className="text-[11px]">{exactPage.text}</p>
-                    </div>
-                  );
-                })()}
+                <div className="flex-1 min-h-0">
+                  <DocumentViewer
+                    documentId={activeCitation.document_id}
+                    filename={activeCitation.filename}
+                    mime="application/pdf"
+                    pageCount={citationDocQuery.data?.extracted_pages?.length || activeCitation.page}
+                    initialPage={activeCitation.page}
+                    highlightText={activeCitation.snippet}
+                    extractedPages={citationDocQuery.data?.extracted_pages || []}
+                  />
+                </div>
               </div>
             </aside>
           )}
