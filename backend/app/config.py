@@ -55,7 +55,8 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2:3b"
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_HELPER_MODEL: str = "gemini-3.5-flash-lite"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
 
@@ -67,11 +68,13 @@ class Settings(BaseSettings):
     # RAG & Guardrails
     RETRIEVAL_TOP_K_CANDIDATES: int = 40
     RERANK_TOP_K: int = 8
-    RETRIEVAL_SCORE_THRESHOLD: float = 0.25
+    RETRIEVAL_SCORE_THRESHOLD: float = 0.01
     SEMANTIC_CACHE_THRESHOLD: float = 0.95
     SEMANTIC_CACHE_TTL_SECONDS: int = 3600
     PII_MASKING_ENABLED: bool = False
     FAITHFULNESS_THRESHOLD: float = 0.70
+    CONTEXTUAL_RETRIEVAL: bool = True
+    MAX_FIGURES_PER_DOC: int = 8
 
     # Training & Promotion
     PROMOTION_MIN_DELTA: float = 0.02

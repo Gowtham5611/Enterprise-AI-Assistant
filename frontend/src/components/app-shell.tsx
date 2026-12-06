@@ -50,6 +50,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Errors", href: "/admin/errors", icon: AlertTriangle, adminOnly: true },
   { label: "Feedback", href: "/admin/feedback", icon: ThumbsUp, adminOnly: true },
   { label: "Evaluation", href: "/admin/evaluation", icon: Activity, adminOnly: true },
+  { label: "Knowledge Graph", href: "/admin/graph", icon: Server, adminOnly: true },
   { label: "MCP Servers", href: "/admin/mcp", icon: Server, adminOnly: true },
 ];
 

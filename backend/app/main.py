@@ -8,7 +8,18 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, agents, auth, chat, documents, feedback, health, research, users
+from app.api import (
+    admin,
+    agents,
+    auth,
+    chat,
+    datasets,
+    documents,
+    feedback,
+    health,
+    research,
+    users,
+)
 from app.config import get_settings, validate_runtime_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger, request_id_ctx
@@ -38,6 +49,16 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     )
     if not llm_ok:
         logger.warning("startup_llm_unavailable", detail=llm_detail)
+    if not settings.ALLOW_LOCAL_FALLBACKS:
+        try:
+            from app.services.retrieval.embeddings import get_embedding_provider
+            from app.services.retrieval.reranker import _load_cross_encoder
+
+            get_embedding_provider()
+            _load_cross_encoder(settings.RERANKER_MODEL)
+            logger.info("startup_models_warmed")
+        except Exception as exc:
+            logger.warning("startup_model_warmup_failed", error=str(exc))
     yield
     logger.info("app_stopping")
 
@@ -94,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(users.router, prefix="/api/v1")
     app.include_router(documents.router, prefix="/api/v1")
+    app.include_router(datasets.router, prefix="/api/v1")
     app.include_router(chat.router, prefix="/api/v1")
     app.include_router(feedback.router, prefix="/api/v1")
     app.include_router(agents.router, prefix="/api/v1")

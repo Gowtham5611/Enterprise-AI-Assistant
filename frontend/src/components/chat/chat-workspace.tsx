@@ -27,7 +27,7 @@ import { AuthGuard } from "@/components/auth-guard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { API_BASE_URL, ApiClientError, apiFetch } from "@/lib/api";
+import { API_BASE_URL, ApiClientError, apiFetch, refreshAccessToken } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 
 export interface CitationItem {
@@ -39,14 +39,25 @@ export interface CitationItem {
   highlight_start?: number;
   highlight_end?: number;
   score: number;
+  chunk_type?: string;
+  image_path?: string | null;
+  bbox?: number[] | null;
 }
 
 export interface RetrievalDebugInfo {
   cache_hit?: boolean;
   model_name?: string;
+  detail_mode?: string;
   query_type?: string;
   rewritten_query?: string;
   expanded_queries?: string[];
+  timings?: {
+    classify_ms?: number;
+    retrieve_ms?: number;
+    rerank_ms?: number;
+    first_token_ms?: number;
+    total_ms?: number;
+  };
   faithfulness_score?: number;
   faithfulness_reason?: string;
   candidates?: Array<{
@@ -65,6 +76,11 @@ export interface RetrievalDebugInfo {
     score: number;
     snippet?: string;
   }>;
+  sql_result?: {
+    sql: string;
+    columns: string[];
+    rows: unknown[][];
+  };
 }
 
 export interface ChatMessageItem {
@@ -132,6 +148,43 @@ export function ChatMessageBubble({
           {message.content || "..."}
         </ReactMarkdown>
       </div>
+
+      {message.debug_info?.sql_result && (
+        <div className="rounded-md border bg-muted/40 p-2.5 text-xs space-y-2">
+          <div>
+            <p className="font-semibold text-foreground mb-1">Generated SQL</p>
+            <pre className="overflow-x-auto rounded bg-background p-2 text-[11px]">
+              {message.debug_info.sql_result.sql}
+            </pre>
+          </div>
+          {message.debug_info.sql_result.rows.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-[11px]">
+                <thead>
+                  <tr className="border-b">
+                    {message.debug_info.sql_result.columns.map((col) => (
+                      <th key={col} className="px-2 py-1 text-left font-medium">
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {message.debug_info.sql_result.rows.slice(0, 20).map((r, ri) => (
+                    <tr key={ri} className="border-b last:border-0">
+                      {r.map((cell, ci) => (
+                        <td key={ci} className="px-2 py-1">
+                          {String(cell ?? "")}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {message.citations && message.citations.length > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-2 border-t">
@@ -230,6 +283,15 @@ export function ChatMessageBubble({
               </span>
             )}
           </div>
+          {message.debug_info.timings && (
+            <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+              <span>classify: {message.debug_info.timings.classify_ms ?? 0}ms</span>
+              <span>retrieve: {message.debug_info.timings.retrieve_ms ?? 0}ms</span>
+              <span>rerank: {message.debug_info.timings.rerank_ms ?? 0}ms</span>
+              <span>first token: {message.debug_info.timings.first_token_ms ?? 0}ms</span>
+              <span>total: {message.debug_info.timings.total_ms ?? 0}ms</span>
+            </div>
+          )}
           {message.debug_info.expanded_queries &&
             message.debug_info.expanded_queries.length > 0 && (
               <div>
@@ -273,6 +335,7 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
   const [messages, setMessages] = React.useState<ChatMessageItem[]>([]);
   const [input, setInput] = React.useState("");
   const [streaming, setStreaming] = React.useState(false);
+  const [detailMode, setDetailMode] = React.useState<"concise" | "detailed">("concise");
   const [llmError, setLlmError] = React.useState<string | null>(null);
   const [activeCitation, setActiveCitation] = React.useState<CitationItem | null>(null);
   const [feedbackModal, setFeedbackModal] = React.useState<{
@@ -375,18 +438,32 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
     abortRef.current = controller;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/chat`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        },
-        body: JSON.stringify({
-          question: q,
-          conversation_id: conversationId ?? null,
-        }),
-        signal: controller.signal,
-      });
+      const doFetch = (tok: string | null) =>
+        fetch(`${API_BASE_URL}/chat`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({
+            question: q,
+            conversation_id: conversationId ?? null,
+            detail_mode: detailMode,
+          }),
+          signal: controller.signal,
+        });
+
+      let res = await doFetch(useAuthStore.getState().accessToken || accessToken);
+      if (res.status === 401) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed?.access_token) {
+          res = await doFetch(refreshed.access_token);
+        } else {
+          toast.error("Session expired — please sign in again");
+          router.push("/login");
+          return;
+        }
+      }
 
       if (!res.ok || !res.body) {
         throw new Error(`Chat failed (${res.status})`);
@@ -625,6 +702,18 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
               }}
               className="flex items-center gap-2 border-t p-3"
             >
+              <Button
+                type="button"
+                variant={detailMode === "detailed" ? "default" : "outline"}
+                size="sm"
+                className="shrink-0 text-xs"
+                onClick={() =>
+                  setDetailMode((m) => (m === "concise" ? "detailed" : "concise"))
+                }
+                title="Toggle Concise (8 chunks) vs Detailed (15 chunks, structured headings)"
+              >
+                {detailMode === "detailed" ? "Detailed" : "Concise"}
+              </Button>
               <Input
                 placeholder="Ask a question about your documents..."
                 value={input}
@@ -691,6 +780,23 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
                     activeCitation.snippet
                   )}
                 </div>
+                {activeCitation.image_path && (
+                  <div className="rounded border bg-background p-2">
+                    <p className="mb-1 font-semibold text-foreground">
+                      Extracted Figure / Table (p.{activeCitation.page})
+                    </p>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={
+                        activeCitation.image_path.startsWith("http")
+                          ? activeCitation.image_path
+                          : `${API_BASE_URL.replace(/\/api\/v1$/, "")}${activeCitation.image_path}`
+                      }
+                      alt={`Figure on page ${activeCitation.page}`}
+                      className="max-h-64 w-full rounded object-contain"
+                    />
+                  </div>
+                )}
                 {(() => {
                   const exactPage = citationDocQuery.data?.extracted_pages?.find(
                     (p) => p.page === activeCitation.page

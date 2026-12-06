@@ -22,6 +22,14 @@ flowchart LR
 
 ## Quick Start (< 10 Commands)
 
+**Local DEV MODE (no Docker required):**
+```powershell
+# On Windows (starts SQLite + persistent local Qdrant + in-process worker + Next.js)
+.\scripts\start.ps1
+# Or via Makefile: make dev
+```
+
+**Full Docker Stack:**
 ```bash
 cp .env.example .env
 docker compose --profile local-llm up --build -d
@@ -49,10 +57,10 @@ Demo accounts (auto-seeded):
 - **Limitations**: CPU fine-tuning and local 3B LLM inference are slower than GPU-accelerated hosting; for faster local testing on CPU-only laptops, set `LLM_PROVIDER=gemini` with a free API key in `.env`.
 
 ## Measured Results (Verified in `docs/`)
-- **Acceptance Suite (`docs/ACCEPTANCE_REPORT.md`)**: All 10/10 checks passed (`make verify`), including **0/25 permission leaks** across adversarial prompts & semantic-cache probing, **9/10 refusal accuracy** on unanswerable questions, and token rotation/reuse revocation.
-- **60-Document / 122-Question Ablation (`docs/EVALUATION.md`)**: `hybrid_rrf` improved **Recall@5 from 0.8438 (dense) to 0.9792** and **nDCG@10 from 0.8396 to 0.9183**, with **0.0% leakage rate**.
-- **FedSecureAI 31-Question QA Eval (`docs/QA_EVAL.md`, `make eval-qa`)**: **96.55% Recall@5 (28/29)** and **93.55% Pass Rate (29/31)** with **0 raw-chunk answers** using `BAAI/bge-small-en-v1.5`, `Qdrant/bm25`, and `BAAI/bge-reranker-base` (retrieval-only mode where no LLM daemon/API key was active).
-- **Load Test (`docs/PERFORMANCE.md`)**: `GET /health` p50 `51.48 ms` / p95 `100.35 ms` (`170.43 req/s`, 0% errors); `POST /api/v1/chat` p50 `286.82 ms` / p95 `1428.77 ms` (`11.89 req/s`, 0% errors).
+- **FedSecureAI 40-Question QA Eval (`docs/QA_EVAL.md`, `scripts/eval_qa.py`)**: **36/40 (90.00%) overall**, **20/20 (100.00%) dev**, **16/20 (80.00%) held-out**, **5/5 (100.00%) unanswerable**, **96.67% Recall@5**, and **0 placeholder / 0 raw-chunk answers** with `gemini-3.5-flash-lite` + `BAAI/bge-small-en-v1.5` + `BAAI/bge-reranker-base`.
+- **M3/M4/M5 Ablation (`docs/EVALUATION.md`, `scripts/eval_ablation.py`)**: **100.00% Recall@5** and **0.9611 MRR@10** across `baseline_hybrid` (96 chunks), `+contextual` (96 chunks), `+contextual+multimodal` (108 chunks), and `+contextual+multimodal+graph` (108 chunks) on the 30 answerable FedSecureAI document questions.
+- **Latency (`docs/PERFORMANCE.md`)**: **18,878 ms** median / **25,640 ms** p95 first-token and **19,246 ms** median / **25,828 ms** p95 full-answer latency under 15-RPM rate-limit pacing (`4.5s` sleep included in `eval_qa.py`); **10,047 ms** end-to-end live SSE `/api/v1/chat` request.
+- **Automated Test & Build Gates**: **38/38 backend `pytest`**, **0 `ruff` errors**, **3/3 frontend `vitest`**, **0 TypeScript/ESLint errors**, and **20/20 Next.js production routes** built cleanly.
 
 ## Resume-Ready Summary
-Built an end-to-end **Enterprise AI Knowledge & Research Assistant** (FastAPI, Next.js 14, PostgreSQL 16, Qdrant, Redis, MinIO, Celery, LangGraph, MCP) featuring permission-filtered hybrid dense+BM25 retrieval, cross-encoder reranking, an AST-sandboxed data-analysis agent, and an automated retrieval fine-tuning + RAGAS evaluation pipeline—achieving **0.9792 Recall@5** (60-doc ablation), **96.55% Recall@5** (FedSecureAI 31-question eval), **0.9183 nDCG@10**, and **0.0% permission leakage** with **34/34 backend** and **3/3 frontend** automated tests passing.
+Built an end-to-end **Enterprise AI Knowledge & Research Assistant** (FastAPI, Next.js 14, PostgreSQL 16 / SQLite DEV MODE, Qdrant, Redis, MinIO, Celery, LangGraph, MCP) featuring permission-filtered hybrid dense+BM25 retrieval, cross-encoder reranking, Contextual Retrieval, Multimodal PDF figure indexing, GraphRAG (`/admin/graph`), `sqlglot`-validated Text-to-SQL over CSV/XLSX datasets, and an automated retrieval fine-tuning + RAGAS evaluation pipeline—achieving **90.00% overall (100% dev, 100% unanswerable)** on the 40-question FedSecureAI QA suite and **100.00% Recall@5 / 0.9611 MRR@10** with **38/38 backend** and **3/3 frontend** automated tests passing.

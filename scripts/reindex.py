@@ -12,6 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
 from sqlalchemy import select  # noqa: E402
 from sqlalchemy.orm import selectinload  # noqa: E402
 
+from app.config import get_settings  # noqa: E402
 from app.core.logging import get_logger  # noqa: E402
 from app.db.models import Document  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
@@ -22,22 +23,28 @@ from app.services.ingestion.cards import (  # noqa: E402
 )
 from app.services.ingestion.chunker import chunk_pages  # noqa: E402
 from app.services.ingestion.parsers import ParsedPage, parse_document  # noqa: E402
-from app.services.retrieval.vector_store import upsert_document_chunks  # noqa: E402
+from app.services.retrieval.vector_store import (  # noqa: E402
+    get_indexed_doc_hashes,
+    upsert_document_chunks,
+)
 
 logger = get_logger(__name__)
 
 
-async def reindex_all() -> int:
-    """Re-parse (when storage is available), re-chunk, generate cards, and re-index all docs."""
+async def reindex_all(use_llm_cards: bool = True, skip_unchanged: bool = True) -> int:
+    """Re-parse (if needed), re-chunk, generate cards, and re-index docs (skipping unchanged)."""
     factory = get_session_factory()
+    settings = get_settings()
+    indexed_hashes = get_indexed_doc_hashes() if skip_unchanged else {}
     total_chunks = 0
     llm_for_card = None
-    try:
-        from app.services.llm.provider import get_llm_provider
+    if use_llm_cards:
+        try:
+            from app.services.llm.provider import get_llm_provider
 
-        llm_for_card = get_llm_provider()
-    except Exception as exc:
-        logger.warning("reindex_card_llm_unavailable", error=str(exc))
+            llm_for_card = get_llm_provider()
+        except Exception as exc:
+            logger.warning("reindex_card_llm_unavailable", error=str(exc))
 
     async with factory() as db:
         result = await db.execute(
@@ -47,9 +54,22 @@ async def reindex_all() -> int:
         )
         docs = result.scalars().all()
         for doc in docs:
-            pages: list[ParsedPage] = []
+            import hashlib
+
+            raw_bytes: bytes | None = None
             try:
                 raw_bytes = storage.download_bytes(doc.storage_key)
+                file_hash = hashlib.sha256(raw_bytes).hexdigest()
+            except Exception:
+                file_hash = str(doc.size or doc.id)
+            doc_sig = f"{file_hash}:{settings.EMBEDDING_MODEL}"
+            if skip_unchanged and indexed_hashes.get(str(doc.id)) == doc_sig:
+                logger.info("reindex_skipped_unchanged", filename=doc.filename)
+                continue
+            pages: list[ParsedPage] = []
+            try:
+                if raw_bytes is None:
+                    raw_bytes = storage.download_bytes(doc.storage_key)
                 pages = parse_document(raw_bytes, doc.filename, doc.mime)
                 doc.page_count = len(pages)
                 doc.extracted_pages = [
@@ -104,7 +124,7 @@ async def reindex_all() -> int:
                     c.doc_version = doc_version
             chunks.extend(card_chunks)
 
-            count = await upsert_document_chunks(db, doc.id, chunks)
+            count = await upsert_document_chunks(db, doc.id, chunks, doc_hash=doc_sig)
             total_chunks += count
             logger.info("reindexed_document", filename=doc.filename, chunks=count)
         await db.commit()

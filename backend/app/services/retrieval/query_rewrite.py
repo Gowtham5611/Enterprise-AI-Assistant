@@ -159,6 +159,48 @@ def extract_keywords(question: str) -> str:
     return " ".join(kept) if kept else question.strip()
 
 
+async def rewrite_and_classify_query(
+    question: str,
+    history: list[dict[str, str]],
+    llm: LLMProvider | None,
+) -> tuple[str, str]:
+    """Single helper call for follow-up rewrite + classification; zero LLM calls on first turn."""
+    q = question.strip()
+    if not history or llm is None:
+        return q, classify_query(q)
+
+    formatted_history = "\n".join(
+        f"{m['role'].capitalize()}: {m['content'][:250]}" for m in history[-4:]
+    )
+    prompt = (
+        "Given the conversation history and latest question, return ONLY JSON with two keys:\n"
+        '{"query": "<standalone search query>", '
+        '"type": "<factoid_metadata|list_summary|numeric_metric|comparison|unanswerable>"}\n\n'
+        f"History:\n{formatted_history}\n\nLatest question: {q}\nJSON:"
+    )
+    try:
+        import json
+
+        raw = await llm.generate("You rewrite and classify search queries.", prompt)
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if match:
+            data = json.loads(match.group(0))
+            rewritten = str(data.get("query", "")).strip() or q
+            q_type = str(data.get("type", "")).strip()
+            if q_type not in {
+                "factoid_metadata",
+                "list_summary",
+                "numeric_metric",
+                "comparison",
+                "unanswerable",
+            }:
+                q_type = classify_query(rewritten)
+            return rewritten, q_type
+    except Exception as exc:
+        logger.warning("rewrite_and_classify_failed", error=str(exc))
+    return q, classify_query(q)
+
+
 async def rewrite_query(
     question: str,
     history: list[dict[str, str]],
@@ -188,7 +230,7 @@ async def expand_queries(question: str, llm: LLMProvider | None) -> list[str]:
     if kw and kw.lower() != q.lower():
         unique.append(kw)
 
-    if llm is None:
+    if llm is None or len(q.split()) >= 4:
         return unique
 
     try:

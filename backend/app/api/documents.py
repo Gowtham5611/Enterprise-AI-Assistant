@@ -398,5 +398,28 @@ async def get_document_pages(
     return [DocumentPageOut(**p) for p in (doc.extracted_pages or [])]
 
 
+@router.get("/{doc_id}/figures/{figure_name}")
+async def get_document_figure(
+    doc_id: uuid.UUID,
+    figure_name: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Serve a cropped PDF figure/table PNG for authorized users."""
+    from pathlib import Path
+
+    from app.services.ingestion.multimodal import FIGURES_ROOT
+
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to view this document")
+
+    safe_fig = Path(figure_name).name
+    fig_path = FIGURES_ROOT / str(doc.id) / safe_fig
+    if not fig_path.is_file():
+        raise NotFoundError("Figure not found")
+    return Response(content=fig_path.read_bytes(), media_type="image/png")
+
+
 # Keep unused import check clean
 _ = func.count

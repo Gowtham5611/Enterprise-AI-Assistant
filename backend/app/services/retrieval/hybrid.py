@@ -36,9 +36,7 @@ def reciprocal_rank_fusion(
             scores[key] *= 0.25
         elif query_type == "factoid_metadata":
             if chunk.chunk_type in {"card", "summary"}:
-                scores[key] += 0.025
-            elif chunk.page <= 4:
-                scores[key] += 0.01
+                scores[key] += 0.02
 
     ranked_keys = sorted(scores.keys(), key=lambda k: scores[k], reverse=True)[:top_n]
     fused: list[RetrievedChunk] = []
@@ -59,6 +57,8 @@ def reciprocal_rank_fusion(
                 chunk_type=c.chunk_type,
                 is_placeholder=c.is_placeholder,
                 doc_version=c.doc_version,
+                image_path=c.image_path,
+                bbox=c.bbox,
             )
         )
     return fused

@@ -51,18 +51,58 @@ class RetrievedChunk:
     chunk_type: str = "content"
     is_placeholder: bool = False
     doc_version: str | None = None
+    image_path: str | None = None
+    bbox: list[float] | None = None
 
 
 def get_qdrant_client() -> QdrantClient:
-    """Return a singleton QdrantClient (supports `memory://` for tests)."""
+    """Return a singleton QdrantClient (supports `memory://` and `local://<path>`)."""
     global _qdrant_client
     if _qdrant_client is None:
         settings = get_settings()
         if settings.QDRANT_URL == "memory://":
             _qdrant_client = QdrantClient(":memory:")
+        elif settings.QDRANT_URL.startswith("local://"):
+            from pathlib import Path
+
+            local_path = Path(settings.QDRANT_URL[len("local://") :]).resolve()
+            local_path.mkdir(parents=True, exist_ok=True)
+            _qdrant_client = QdrantClient(path=str(local_path))
         else:
             _qdrant_client = QdrantClient(url=settings.QDRANT_URL, timeout=30.0)
     return _qdrant_client
+
+
+def get_indexed_doc_hashes() -> dict[str, str]:
+    """Return {document_id: doc_hash} for documents already stored in Qdrant."""
+    settings = get_settings()
+    client = get_qdrant_client()
+    try:
+        existing = [c.name for c in client.get_collections().collections]
+        if settings.QDRANT_COLLECTION not in existing:
+            return {}
+        hashes: dict[str, str] = {}
+        offset = None
+        while True:
+            points, next_offset = client.scroll(
+                collection_name=settings.QDRANT_COLLECTION,
+                limit=256,
+                offset=offset,
+                with_payload=["document_id", "doc_hash"],
+                with_vectors=False,
+            )
+            for p in points:
+                pl = p.payload or {}
+                did = str(pl.get("document_id", ""))
+                dh = str(pl.get("doc_hash", ""))
+                if did and dh:
+                    hashes[did] = dh
+            if next_offset is None:
+                break
+            offset = next_offset
+        return hashes
+    except Exception:
+        return {}
 
 
 def set_qdrant_client(client: QdrantClient | None) -> None:
@@ -112,6 +152,7 @@ async def upsert_document_chunks(
     db: AsyncSession | None,
     document_id: uuid.UUID,
     chunks: list[DocumentChunk],
+    doc_hash: str = "",
 ) -> int:
     """Embed and upsert document chunks into Qdrant (replacing any prior vectors for doc)."""
     if not chunks:
@@ -124,7 +165,7 @@ async def upsert_document_chunks(
     # Delete existing vectors for idempotent re-indexing
     await delete_document_vectors(document_id)
 
-    texts = [c.text for c in chunks]
+    texts = [c.search_text or c.text for c in chunks]
     dense_vecs = provider.embed_documents(texts)
     sparse_vecs = encode_sparse_bm25(texts)
 
@@ -152,6 +193,9 @@ async def upsert_document_chunks(
                     "chunk_type": chunk.chunk_type,
                     "is_placeholder": chunk.is_placeholder,
                     "doc_version": chunk.doc_version,
+                    "doc_hash": doc_hash,
+                    "image_path": chunk.image_path,
+                    "bbox": chunk.bbox,
                 },
             )
         )
@@ -195,6 +239,8 @@ def _point_to_hit(point: Any) -> RetrievedChunk:
         chunk_type=str(payload.get("chunk_type", "content")),
         is_placeholder=bool(payload.get("is_placeholder", False)),
         doc_version=payload.get("doc_version"),
+        image_path=payload.get("image_path"),
+        bbox=payload.get("bbox"),
     )
 
 

@@ -145,6 +145,19 @@ class HashFallbackEmbeddingProvider(EmbeddingProvider):
 
 _cached_providers: dict[str, EmbeddingProvider] = {}
 _cached_sparse_model: Any = None
+_query_vec_cache: dict[str, list[float]] = {}
+
+
+def embed_query_cached(provider: EmbeddingProvider, text: str) -> list[float]:
+    """Embed a query with an in-memory LRU-style cache (max 512 entries)."""
+    key = f"{type(provider).__name__}:{getattr(provider, 'model_name', '')}:{text}"
+    if key in _query_vec_cache:
+        return _query_vec_cache[key]
+    vec = provider.embed_query(text)
+    if len(_query_vec_cache) >= 512:
+        _query_vec_cache.clear()
+    _query_vec_cache[key] = vec
+    return vec
 
 
 def get_embedding_provider(model_override: str | None = None) -> EmbeddingProvider:

@@ -229,8 +229,12 @@ async def deep_health_check(
     elif any(v["status"] in {"degraded", "pulling"} for v in checks.values()):
         overall = "degraded"
 
+    dev_mode = settings.QDRANT_URL.startswith(("memory://", "local://")) or (
+        settings.MINIO_ENDPOINT == "local"
+    )
     return {
         "status": overall,
+        "dev_mode": dev_mode,
         "checks": checks,
         "active_models": {
             "llm_provider": settings.LLM_PROVIDER,

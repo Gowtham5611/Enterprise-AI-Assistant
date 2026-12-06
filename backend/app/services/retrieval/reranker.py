@@ -90,29 +90,35 @@ class _FastEmbedCrossEncoderAdapter:
         if not pairs:
             return []
         query = pairs[0][0]
-        docs = [p[1][:1600] for p in pairs]
+        docs = [p[1][:2400] for p in pairs]
         return [float(s) for s in self._model.rerank(query, docs, batch_size=16)]
 
 
 def _load_cross_encoder(model_name: str) -> Any | None:
     if model_name in _reranker_cache:
         return _reranker_cache[model_name]
+    from pathlib import Path
+
+    # Prefer fastembed ONNX for HuggingFace models (fast load + no PyTorch DLL issues on Windows).
+    # Use SentenceTransformers first only for local fine-tuned model directories.
+    if not Path(model_name).exists():
+        try:
+            adapter = _FastEmbedCrossEncoderAdapter(model_name)
+            _reranker_cache[model_name] = adapter
+            logger.info("using_fastembed_reranker_backend", model=model_name)
+            return adapter
+        except Exception as fe_exc:
+            logger.debug("fastembed_reranker_unavailable", model=model_name, error=str(fe_exc))
     try:
         from sentence_transformers import CrossEncoder
 
         model = CrossEncoder(model_name)
         _reranker_cache[model_name] = model
         return model
-    except Exception as st_exc:
-        try:
-            adapter = _FastEmbedCrossEncoderAdapter(model_name)
-            _reranker_cache[model_name] = adapter
-            logger.info("using_fastembed_reranker_backend", model=model_name, st_error=str(st_exc))
-            return adapter
-        except Exception as exc:
-            logger.warning("cross_encoder_fallback", model=model_name, error=str(exc))
-            _reranker_cache[model_name] = None
-            return None
+    except Exception as exc:
+        logger.warning("cross_encoder_fallback", model=model_name, error=str(exc))
+        _reranker_cache[model_name] = None
+        return None
 
 
 async def get_active_reranker_model_name(db: AsyncSession | None) -> str:
@@ -155,9 +161,14 @@ async def rerank_chunks(
 
     scored: list[tuple[RetrievedChunk, float]] = []
     if model is not None:
-        pairs = [(query, c.text) for c in candidates]
+        to_rerank = (
+            candidates[:16]
+            if isinstance(model, _FastEmbedCrossEncoderAdapter) and len(candidates) > 16
+            else candidates
+        )
+        pairs = [(query, c.text) for c in to_rerank]
         raw_scores = model.predict(pairs)
-        for chunk, raw_s in zip(candidates, raw_scores, strict=False):
+        for chunk, raw_s in zip(to_rerank, raw_scores, strict=False):
             prob = _sigmoid(float(raw_s))
             scored.append((chunk, prob))
     else:
@@ -180,6 +191,9 @@ async def rerank_chunks(
 
     scored_adjusted.sort(key=lambda pair: pair[1], reverse=True)
     filtered = [(c, s) for c, s in scored_adjusted if s >= threshold][:k]
+    if not filtered and scored_adjusted:
+        non_ph = [(c, s) for c, s in scored_adjusted if not c.is_placeholder]
+        filtered = (non_ph or scored_adjusted)[: min(4, k)]
 
     return [
         RetrievedChunk(
@@ -196,6 +210,8 @@ async def rerank_chunks(
             chunk_type=c.chunk_type,
             is_placeholder=c.is_placeholder,
             doc_version=c.doc_version,
+            image_path=c.image_path,
+            bbox=c.bbox,
         )
         for c, s in filtered
     ]

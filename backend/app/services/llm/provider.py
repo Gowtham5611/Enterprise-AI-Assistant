@@ -157,26 +157,61 @@ class GeminiProvider(LLMProvider):
         self.model_name = model
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
+        import asyncio
+
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=self.api_key)
-        resp = client.models.generate_content(
-            model=self.model_name,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=0.1,
-            ),
-        )
-        return str(resp.text or "")
+        def _call() -> str:
+            client = genai.Client(api_key=self.api_key)
+            resp = client.models.generate_content(
+                model=self.model_name,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.1,
+                ),
+            )
+            return str(resp.text or "")
+
+        return await asyncio.wait_for(asyncio.to_thread(_call), timeout=30.0)
 
     async def stream_generate(
         self, system_prompt: str, user_prompt: str
     ) -> AsyncGenerator[str, None]:
-        text = await self.generate(system_prompt, user_prompt)
-        for token in text.split(" "):
-            yield token + " "
+        import asyncio
+        import threading
+
+        from google import genai
+        from google.genai import types
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        def _worker() -> None:
+            try:
+                client = genai.Client(api_key=self.api_key)
+                stream = client.models.generate_content_stream(
+                    model=self.model_name,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.1,
+                    ),
+                )
+                for chunk in stream:
+                    txt = getattr(chunk, "text", None)
+                    if txt:
+                        loop.call_soon_threadsafe(queue.put_nowait, str(txt))
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield item
 
 
 class MockLLMProvider(LLMProvider):
@@ -244,6 +279,14 @@ def get_llm_provider() -> LLMProvider:
             raise RuntimeError("LLM not available: LLM_PROVIDER=gemini requires GEMINI_API_KEY.")
         return GeminiProvider(settings.GEMINI_API_KEY, settings.GEMINI_MODEL)
     return OllamaProvider(settings.OLLAMA_BASE_URL, settings.OLLAMA_MODEL)
+
+
+def get_helper_llm_provider() -> LLMProvider:
+    """Return fast helper LLM provider (rewrite, contextual chunking, graph extraction)."""
+    settings = get_settings()
+    if settings.LLM_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
+        return GeminiProvider(settings.GEMINI_API_KEY, settings.GEMINI_HELPER_MODEL)
+    return get_llm_provider()
 
 
 async def check_llm_available() -> tuple[bool, str, str]:

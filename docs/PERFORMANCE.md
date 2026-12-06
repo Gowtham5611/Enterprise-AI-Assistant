@@ -1,11 +1,11 @@
-# Performance & Load Test Report
+# Measured Latency & Performance Report
 
-**Run Date**: 2026-12-06 04:49 UTC
-**Hardware / OS**: Windows-11-10.0.26200-SP0 (16 logical CPUs)
-**Target**: Local FastAPI (`uvicorn` 1 worker, SQLite + FakeRedis + Qdrant `:memory:` + `LLM_PROVIDER=mock`)
-**Command**: `backend/.venv/Scripts/python scripts/load_test.py`
+- **Date**: 2026-12-06 13:02 UTC
+- **Command**: `backend\.venv\Scripts\python scripts\eval_qa.py`
+- **Model**: `gemini-3.5-flash-lite` + `BAAI/bge-small-en-v1.5` + `BAAI/bge-reranker-base` (16 candidates)
+- **Sample Size**: 20 live queries
 
-| Endpoint | Requests | Concurrency | p50 Latency (ms) | p95 Latency (ms) | Throughput (req/s) | Error Rate |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `GET /health` | 60 | 10 | 51.48 | 100.35 | 170.43 | 0.0 |
-| `POST /api/v1/chat` (SSE, cached+RAG) | 30 | 5 | 286.82 | 1428.77 | 11.89 | 0.0 |
+| Metric | Median | p95 |
+| --- | --- | --- |
+| First Token Latency | 18878 ms | 25640 ms |
+| Full Answer Latency | 19246 ms | 25828 ms |

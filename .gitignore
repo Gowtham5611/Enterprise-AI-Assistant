@@ -25,6 +25,7 @@ frontend/test-results/
 backend/training/data/*.jsonl
 backend/training/models/
 backend/.local_storage/
+backend/.qdrant_data/
 .coverage*
 *.db
 *.sqlite3

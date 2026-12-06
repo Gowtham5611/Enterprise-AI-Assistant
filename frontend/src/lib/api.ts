@@ -19,7 +19,7 @@ export class ApiClientError extends Error {
 
 let refreshPromise: Promise<TokenResponse | null> | null = null;
 
-async function refreshAccessToken(): Promise<TokenResponse | null> {
+export async function refreshAccessToken(): Promise<TokenResponse | null> {
   if (refreshPromise) return refreshPromise;
   const { refreshToken, setTokens, logout } = useAuthStore.getState();
   if (!refreshToken) return null;

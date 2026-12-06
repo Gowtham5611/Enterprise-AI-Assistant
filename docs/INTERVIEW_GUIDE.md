@@ -51,3 +51,21 @@
 38. **Follow-up Trap: "Is your Python AST sandbox 100% unbreakable?"** No in-process/subprocess Python sandbox is as strong as a microVM (Firecracker/gVisor). For untrusted multi-tenant code, we would run `sandbox.py` inside a gVisor/Kata container with `--network=none`.
 39. **Follow-up Trap: "What if a user's role changes mid-session?"** `get_current_user` queries the live `User` row from PostgreSQL on every request (not trusting stale JWT `role` claims), so permission changes take effect immediately.
 40. **What did you build yourself vs generate?** State honestly: I designed the system architecture, permission boundaries, evaluation methodology, and hardening requirements, used AI tooling to accelerate boilerplate across FastAPI/Next.js/tests, and personally audited, debugged, and verified every test, security control, and evaluation number.
+
+
+---
+
+## 3. Advanced Retrieval Architecture & Trade-Offs (v1.1.0)
+
+1. **Contextual Retrieval (`contextual.py`, `CONTEXTUAL_RETRIEVAL=true`)**:
+   - *Design*: At ingestion, a fast helper LLM generates a 1-sentence contextual header (`"This chunk is from <title>, section <X>, about <Y>"`) with concurrency limiting (`asyncio.Semaphore(4)`) and content-hash disk caching. We embed and BM25-index `search_text = header + chunk`, while storing clean `text` separately for citations and display.
+   - *Trade-off*: Eliminates context-less chunk ambiguity (e.g. a table row or bullet list missing the section/project name) at the cost of one fast helper call per uncached chunk during ingestion.
+2. **Multimodal RAG (`multimodal.py`, `MAX_FIGURES_PER_DOC=8`)**:
+   - *Design*: PyMuPDF detects embedded figures/charts on PDF pages, renders 150-DPI PNG crops with captions to `.local_storage/figures/`, and calls Gemini Vision to extract structured descriptions and exact chart/table numbers into `chunk_type="figure"` chunks with `image_path` + `bbox`. The citation side panel renders the cropped image.
+   - *Trade-off*: Runs asynchronously in the background after text indexing so document uploads stay fast, and caps `MAX_FIGURES_PER_DOC` to control Vision API cost/rate limits.
+3. **GraphRAG (`knowledge_graph.py`, `/admin/graph`)**:
+   - *Design*: Extracts typed entities (`Person`, `Organization`, `Model`, `Algorithm`, `Dataset`, `Metric`, `Project`, `Concept`) and relations with mandatory verbatim `quote` + `page` verification, storing them in a persisted `networkx` graph with greedy modularity communities. Relational/comparison queries traverse the permission-filtered graph alongside vector retrieval; simple factoids skip it for latency.
+   - *Trade-off*: Strict quote verification prevents hallucinated graph edges, and document-ID filtering ensures zero permission leakage in `/admin/graph` and chat.
+4. **Text-to-SQL + RAG (`text_to_sql.py`, `/api/v1/datasets`)**:
+   - *Design*: CSV/XLSX files register into SQLite tables with RBAC metadata (`owner_id`, `department`, `visibility`, `allowed_roles`). A router sends aggregation/tabular questions to Text-to-SQL, validates the generated SQL with `sqlglot` AST parsing (single `SELECT` only, allow-listed tables only, no DDL/writes/comments, `LIMIT 100` enforced), executes read-only (`?mode=ro`, 2s timeout), and displays both the SQL and result table in chat.
+   - *Trade-off*: Eliminates arithmetic/aggregation hallucinations on structured spreadsheets while guaranteeing read-only safety via AST validation.

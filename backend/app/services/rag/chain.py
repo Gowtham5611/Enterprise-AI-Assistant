@@ -15,14 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.logging import get_logger
 from app.db.models import AppSetting, Conversation, Message, UsageLog, User
-from app.services.llm.prompts import RAG_SYSTEM_PROMPT
-from app.services.llm.provider import get_llm_provider
+from app.services.llm.prompts import DETAILED_MODE_INSTRUCTION, RAG_SYSTEM_PROMPT
+from app.services.llm.provider import get_helper_llm_provider, get_llm_provider
 from app.services.rag.citations import build_citations, deduplicate_chunks, format_context_for_llm
 from app.services.rag.guardrails import check_faithfulness, mask_pii, strip_prompt_injection
 from app.services.retrieval.cache import get_cached_answer, set_cached_answer
-from app.services.retrieval.embeddings import get_active_embedding_provider
+from app.services.retrieval.embeddings import embed_query_cached, get_active_embedding_provider
 from app.services.retrieval.hybrid import hybrid_retrieve
-from app.services.retrieval.query_rewrite import classify_query, rewrite_query
+from app.services.retrieval.query_rewrite import rewrite_and_classify_query
 from app.services.retrieval.reranker import rerank_chunks
 from app.services.retrieval.vector_store import RetrievedChunk
 
@@ -82,14 +82,16 @@ async def stream_rag_chat(
     question: str,
     history: list[dict[str, str]],
     *,
+    detail_mode: str = "concise",
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream SSE events (token, citations, done, error) for a RAG chat turn."""
     total_start = time.perf_counter()
     try:
         llm = get_llm_provider()
+        helper_llm = get_helper_llm_provider()
         emb_provider = await get_active_embedding_provider(db)
-        q_vec = emb_provider.embed_query(question)
+        q_vec = embed_query_cached(emb_provider, question)
     except Exception as exc:
         logger.error("rag_init_failed", error=str(exc))
         yield _sse_event(
@@ -150,28 +152,98 @@ async def stream_rag_chat(
 
         CACHE_MISSES.inc()
 
-        # 2. Query rewrite & classification
-        rewritten = await rewrite_query(question, history, llm)
-        query_type = classify_query(rewritten)
+        # 2. Single-call follow-up rewrite & classification (0 LLM calls on first turn)
+        t_cls = time.perf_counter()
+        rewritten, query_type = await rewrite_and_classify_query(question, history, helper_llm)
+        classify_ms = int((time.perf_counter() - t_cls) * 1000)
         expanded_queries: list[str] = []
 
+        # 2b. Check Text-to-SQL router for tabular data questions
+        sql_result: dict[str, Any] | None = None
+        try:
+            from app.services.sql.text_to_sql import (
+                answer_data_question,
+                is_data_query,
+                list_accessible_datasets,
+            )
+
+            accessible_ds = list_accessible_datasets(user)
+            if is_data_query(rewritten, accessible_ds):
+                sql_res = await answer_data_question(rewritten, accessible_ds, helper_llm)
+                if sql_res is not None:
+                    sql_result = {
+                        "sql": sql_res["sql"],
+                        "columns": sql_res["columns"],
+                        "rows": sql_res["rows"],
+                    }
+                    ans = sql_res["answer"]
+                    yield _sse_event("token", {"token": ans})
+                    yield _sse_event("citations", {"citations": []})
+                    latency_ms = int((time.perf_counter() - total_start) * 1000)
+                    debug_info = {
+                        "cache_hit": False,
+                        "model_name": helper_llm.model_name,
+                        "detail_mode": detail_mode,
+                        "query_type": "sql_data",
+                        "rewritten_query": rewritten,
+                        "timings": {
+                            "classify_ms": classify_ms,
+                            "retrieve_ms": 0,
+                            "rerank_ms": 0,
+                            "first_token_ms": latency_ms,
+                            "total_ms": latency_ms,
+                        },
+                        "sql_result": sql_result,
+                    }
+                    assistant_msg = Message(
+                        conversation_id=conversation.id,
+                        role="assistant",
+                        content=ans,
+                        citations=[],
+                        debug_info=debug_info,
+                        tokens=max(1, len(ans.split())),
+                        latency_ms=latency_ms,
+                    )
+                    db.add(assistant_msg)
+                    await db.commit()
+                    await db.refresh(assistant_msg)
+                    yield _sse_event(
+                        "done",
+                        {
+                            "message_id": str(assistant_msg.id),
+                            "conversation_id": str(conversation.id),
+                            "latency_ms": latency_ms,
+                            "model_name": helper_llm.model_name,
+                            "debug_info": debug_info,
+                        },
+                    )
+                    return
+        except Exception as exc:
+            logger.warning("sql_router_failed", error=str(exc))
+
         # 3. Hybrid retrieval (top 40 RRF) + Cross-encoder Rerank (top 8 or 15) + Dedup
-        ret_start = time.perf_counter()
+        t_ret = time.perf_counter()
         candidates = await hybrid_retrieve(
             db,
             user,
             rewritten,
-            llm=llm,
+            llm=None,
             query_type=query_type,
             expanded_queries_out=expanded_queries,
         )
+        retrieve_ms = int((time.perf_counter() - t_ret) * 1000)
+
+        t_rr = time.perf_counter()
         rerank_k = (
-            15 if query_type in {"list_summary", "comparison"} else get_settings().RERANK_TOP_K
+            15
+            if (detail_mode == "detailed" or query_type in {"list_summary", "comparison"})
+            else get_settings().RERANK_TOP_K
         )
         reranked = deduplicate_chunks(
             await rerank_chunks(db, rewritten, candidates, top_k=rerank_k)
         )
-        RETRIEVAL_LATENCY.observe(time.perf_counter() - ret_start)
+        rerank_ms = int((time.perf_counter() - t_rr) * 1000)
+        RETRIEVAL_LATENCY.observe(time.perf_counter() - t_ret)
 
         # 4. Guardrails on retrieved chunks
         pii_enabled = await is_pii_masking_enabled(db)
@@ -195,15 +267,38 @@ async def stream_rag_chat(
                     chunk_type=c.chunk_type,
                     is_placeholder=c.is_placeholder,
                     doc_version=c.doc_version,
+                    image_path=c.image_path,
+                    bbox=c.bbox,
                 )
             )
 
         context_str = format_context_for_llm(sanitized_chunks)
+        try:
+            from app.db.models import Document
+            from app.services.graph.knowledge_graph import is_relational_query, query_graph_context
+            from app.services.permissions import apply_document_access_filter
+
+            if is_relational_query(rewritten, query_type):
+                doc_rows = (
+                    await db.execute(apply_document_access_filter(select(Document.id), user))
+                ).scalars().all()
+                g_ctx = query_graph_context({str(d) for d in doc_rows}, rewritten)
+                if g_ctx:
+                    context_str = f"{context_str}\n\n---\n\n{g_ctx}" if context_str else g_ctx
+        except Exception as exc:
+            logger.warning("graph_query_failed", error=str(exc))
+
         citations = build_citations(sanitized_chunks, query=rewritten)
 
-        # 5. Generate answer (with token-level cancellation)
+        # 5. Stream answer tokens via SSE
         llm_start = time.perf_counter()
+        first_token_ms: int | None = None
         full_answer_parts: list[str] = []
+        sys_prompt = (
+            RAG_SYSTEM_PROMPT + DETAILED_MODE_INSTRUCTION
+            if detail_mode == "detailed"
+            else RAG_SYSTEM_PROMPT
+        )
         if not sanitized_chunks:
             closest_docs = list(dict.fromkeys(c.filename for c in candidates[:3] if c.filename))
             closest_note = (
@@ -211,55 +306,36 @@ async def stream_rag_chat(
             )
             fallback = f"I could not find this in the available documents.{closest_note}"
             full_answer_parts.append(fallback)
+            first_token_ms = int((time.perf_counter() - total_start) * 1000)
             yield _sse_event("token", {"token": fallback})
             citations = []
         else:
             user_prompt = f"Context:\n{context_str}\n\nQuestion: {question}\nAnswer:"
-            async for token in llm.stream_generate(RAG_SYSTEM_PROMPT, user_prompt):
+            async for token in llm.stream_generate(sys_prompt, user_prompt):
                 if is_disconnected and await is_disconnected():
                     logger.info("rag_stream_cancelled_by_client", user_id=str(user.id))
                     return
+                if first_token_ms is None:
+                    first_token_ms = int((time.perf_counter() - total_start) * 1000)
                 full_answer_parts.append(token)
                 yield _sse_event("token", {"token": token})
 
         LLM_LATENCY.observe(time.perf_counter() - llm_start)
         answer_text = "".join(full_answer_parts).strip()
 
-        # 6. Second-pass LLM answer verifier (regenerate once with more context, else refuse)
+        # 6. Post-streaming faithfulness check (append warning; block only if confidence < 0.35)
         faithful, faith_score, faith_reason = await check_faithfulness(
-            answer_text, context_str, llm
+            answer_text, context_str, helper_llm
         )
         if not faithful and sanitized_chunks:
-            more_chunks = deduplicate_chunks(
-                await rerank_chunks(
-                    db,
-                    rewritten,
-                    candidates,
-                    top_k=min(15, len(candidates)),
-                    score_threshold=0.05,
-                )
-            )
-            more_context = format_context_for_llm(more_chunks or sanitized_chunks)
-            retry_prompt = (
-                f"Context:\n{more_context}\n\nQuestion: {question}\n"
-                "Ensure EVERY statement is strictly supported by the Context "
-                "with [filename, page] citations. If unsupported, say "
-                "'I could not find this in the available documents.'"
-            )
-            regenerated = (await llm.generate(RAG_SYSTEM_PROMPT, retry_prompt)).strip()
-            faithful2, faith_score2, faith_reason2 = await check_faithfulness(
-                regenerated, more_context, llm
-            )
-            if faithful2:
-                answer_text = regenerated
-                faithful, faith_score, faith_reason = faithful2, faith_score2, faith_reason2
-                citations = build_citations(more_chunks or sanitized_chunks, query=rewritten)
-                yield _sse_event("replace", {"content": answer_text})
-            else:
+            if faith_score < 0.35:
                 answer_text = "I could not find this in the available documents."
-                faithful, faith_score, faith_reason = False, faith_score2, faith_reason2
                 citations = []
                 yield _sse_event("replace", {"content": answer_text})
+            else:
+                note = f"\n\n> ⚠️ Verification note: {faith_reason}"
+                answer_text += note
+                yield _sse_event("token", {"token": note})
 
         if pii_enabled:
             answer_text = mask_pii(answer_text)
@@ -280,9 +356,17 @@ async def stream_rag_chat(
         debug_info = {
             "cache_hit": False,
             "model_name": llm.model_name,
+            "detail_mode": detail_mode,
             "query_type": query_type,
             "rewritten_query": rewritten,
             "expanded_queries": expanded_queries,
+            "timings": {
+                "classify_ms": classify_ms,
+                "retrieve_ms": retrieve_ms,
+                "rerank_ms": rerank_ms,
+                "first_token_ms": first_token_ms or latency_ms,
+                "total_ms": latency_ms,
+            },
             "faithfulness_score": faith_score,
             "faithfulness_reason": faith_reason,
             "candidates": [

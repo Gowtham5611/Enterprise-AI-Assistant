@@ -528,3 +528,16 @@ async def update_runtime_setting(
         row.value = payload.value
     await db.commit()
     return {"key": row.key, "value": row.value}
+
+
+@router.get("/graph")
+async def get_knowledge_graph(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return permission-filtered Knowledge Graph nodes, edges, and communities."""
+    from app.services.graph.knowledge_graph import get_permission_filtered_graph
+
+    stmt = apply_document_access_filter(select(Document.id), current_user)
+    doc_ids = {str(d) for d in (await db.execute(stmt)).scalars().all()}
+    return get_permission_filtered_graph(doc_ids)

@@ -63,9 +63,12 @@ class DocumentChunk:
     visibility: str
     allowed_roles: list[str]
     owner_id: str
-    chunk_type: str = "content"  # "content" | "card" | "summary"
+    chunk_type: str = "content"  # "content" | "card" | "summary" | "figure" | "table"
     is_placeholder: bool = False
     doc_version: str | None = None
+    search_text: str | None = None
+    image_path: str | None = None
+    bbox: list[float] | None = None
 
 
 def estimate_tokens(text: str) -> int:

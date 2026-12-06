@@ -105,20 +105,105 @@ async def ingest_document(document_id: str) -> None:
                     c.doc_version = doc_version
             chunks.extend(card_chunks)
 
+            from app.config import get_settings
+
+            cfg = get_settings()
+            if cfg.CONTEXTUAL_RETRIEVAL:
+                from app.services.ingestion.contextual import contextualize_chunks
+
+                helper_llm = None
+                try:
+                    from app.services.llm.provider import get_helper_llm_provider
+
+                    helper_llm = get_helper_llm_provider()
+                except Exception:
+                    pass
+                doc_title = card.get("title", {}).get("value", doc.filename)
+                if not doc_title or doc_title == "not stated":
+                    doc_title = doc.filename
+                await contextualize_chunks(chunks, doc_title=doc_title, llm=helper_llm)
+
             doc.status = "embedding"
             await db.commit()
 
             # Index chunks in Qdrant if retrieval service is available
             try:
+                import hashlib
+
+                from app.config import get_settings
                 from app.services.retrieval.vector_store import upsert_document_chunks
 
-                await upsert_document_chunks(db, doc.id, chunks)
+                file_hash = hashlib.sha256(raw_bytes).hexdigest()
+                doc_sig = f"{file_hash}:{get_settings().EMBEDDING_MODEL}"
+                await upsert_document_chunks(db, doc.id, chunks, doc_hash=doc_sig)
+
+                if (
+                    doc.filename.lower().endswith(".pdf")
+                    and not get_settings().ALLOW_LOCAL_FALLBACKS
+                ):
+                    import asyncio
+
+                    from app.services.ingestion.multimodal import extract_pdf_figure_chunks
+
+                    async def _bg_figures() -> None:
+                        try:
+                            fig_chunks = await extract_pdf_figure_chunks(
+                                raw_bytes,
+                                document_id=str(doc.id),
+                                filename=doc.filename,
+                                department=doc.department,
+                                visibility=doc.visibility,
+                                allowed_roles=allowed_roles,
+                                owner_id=str(doc.owner_id),
+                                start_chunk_index=len(chunks),
+                            )
+                            if fig_chunks:
+                                await upsert_document_chunks(
+                                    None, doc.id, chunks + fig_chunks, doc_hash=doc_sig
+                                )
+                        except Exception as exc:
+                            logger.warning("bg_figure_extraction_failed", error=str(exc))
+
+                    asyncio.create_task(_bg_figures())
             except ImportError:
                 logger.info("vector_store_not_yet_wired", document_id=document_id)
 
             doc.status = "indexed"
             doc.error = None
             await db.commit()
+
+            if doc.filename.lower().endswith((".csv", ".xlsx", ".xls")):
+                try:
+                    from app.services.sql.text_to_sql import register_tabular_dataset
+
+                    register_tabular_dataset(
+                        raw_bytes,
+                        dataset_id=str(doc.id),
+                        filename=doc.filename,
+                        owner_id=str(doc.owner_id),
+                        department=doc.department,
+                        visibility=doc.visibility,
+                        allowed_roles=allowed_roles,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "dataset_register_failed", document_id=document_id, error=str(exc)
+                    )
+
+            try:
+                from app.services.graph.knowledge_graph import extract_and_store_graph
+                from app.services.llm.provider import get_helper_llm_provider
+
+                g_llm = None
+                try:
+                    g_llm = get_helper_llm_provider()
+                except Exception:
+                    pass
+                await extract_and_store_graph(
+                    pages, document_id=str(doc.id), filename=doc.filename, llm=g_llm
+                )
+            except Exception as exc:
+                logger.warning("graph_ingestion_failed", document_id=document_id, error=str(exc))
             elapsed = time.perf_counter() - start
             INGESTION_DURATION.observe(elapsed)
             logger.info(

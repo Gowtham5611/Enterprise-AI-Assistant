@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{(BACKEND_DIR / 'local_demo.db').as_posix()}")
-os.environ.setdefault("QDRANT_URL", "memory://")
+os.environ.setdefault("QDRANT_URL", f"local://{(BACKEND_DIR / '.qdrant_data').as_posix()}")
 os.environ.setdefault("MINIO_ENDPOINT", "local")
 # Do NOT force ALLOW_LOCAL_FALLBACKS=true or LLM_PROVIDER=mock by default;
 # use real embeddings + configured LLM (Ollama / Gemini / OpenAI) unless explicitly overridden.
@@ -43,7 +43,7 @@ async def _init() -> None:
 
     app.dependency_overrides[get_redis] = _override_redis
     await seed_main()
-    await reindex_all()
+    await reindex_all(use_llm_cards=False, skip_unchanged=True)
 
 
 if __name__ == "__main__":

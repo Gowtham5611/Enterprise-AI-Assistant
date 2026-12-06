@@ -116,6 +116,18 @@ def make_all_sample_docs(output_dir: Path = SAMPLE_DIR) -> list[Path]:
     proj_path.write_bytes(buf.getvalue())
     files.append(proj_path)
 
+    # 6. employees_leaves.csv (Text-to-SQL sample dataset)
+    csv_path = output_dir / "employees_leaves.csv"
+    csv_path.write_text(
+        "employee,department,salary,paid_leaves\n"
+        "Alice,HR,90000,24\n"
+        "Bob,HR,95000,24\n"
+        "Charlie,Engineering,130000,22\n"
+        "Diana,Finance,110000,20\n",
+        encoding="utf-8",
+    )
+    files.append(csv_path)
+
     return files
 
 

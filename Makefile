@@ -1,4 +1,7 @@
-.PHONY: up down seed test lint eval eval-qa train reindex verify
+.PHONY: up down dev seed test lint eval eval-qa train reindex verify
+
+dev:
+	powershell -ExecutionPolicy Bypass -File scripts/start.ps1
 
 up:
 	docker compose up --build -d

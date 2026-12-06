@@ -50,7 +50,7 @@ async def check_faithfulness(
         is_abstain = "could not find this in the available documents" in answer.lower()
         return (is_abstain, 1.0 if is_abstain else 0.0, "No context available")
 
-    prompt = FAITHFULNESS_JUDGE_PROMPT.format(context=context[:6000], answer=answer[:2000])
+    prompt = FAITHFULNESS_JUDGE_PROMPT.format(context=context[:36000], answer=answer[:3000])
     try:
         raw = await llm.generate("You evaluate factual faithfulness.", prompt)
         match = re.search(r"\{.*\}", raw, re.DOTALL)

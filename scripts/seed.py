@@ -87,6 +87,7 @@ async def seed_documents(users_by_email: dict[str, User]) -> None:
         "Company_Rules.pdf": ("company", "HR", admin.id, ["rules", "compliance"]),
         "Annual_Report.pdf": ("company", "Finance", manager.id, ["finance", "annual"]),
         "Project_Report.docx": ("company", "Engineering", admin.id, ["project", "engineering"]),
+        "employees_leaves.csv": ("company", "HR", admin.id, ["hr", "sql", "employees"]),
     }
 
     to_ingest: list[str] = []

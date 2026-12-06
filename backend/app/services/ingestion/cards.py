@@ -148,6 +148,10 @@ async def generate_document_card_chunks(
 
     verified = verify_card_against_pages(raw_card, pages)
 
+    has_real_field = any(v["value"] != "not stated" for v in verified.values())
+    if not has_real_field:
+        return verified, []
+
     card_lines = [f"[{filename} | p.1 | Document Card]"]
     for field in CARD_FIELDS:
         entry = verified.get(field, {"value": "not stated", "page": 1})

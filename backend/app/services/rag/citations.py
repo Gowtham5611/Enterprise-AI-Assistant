@@ -73,6 +73,9 @@ def build_citations(chunks: list[RetrievedChunk], query: str = "") -> list[dict[
                 "highlight_start": h_start,
                 "highlight_end": h_end,
                 "score": round(chunk.score, 4),
+                "chunk_type": chunk.chunk_type,
+                "image_path": chunk.image_path,
+                "bbox": chunk.bbox,
             }
         )
     return citations

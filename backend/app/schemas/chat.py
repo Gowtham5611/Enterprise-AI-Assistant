@@ -13,6 +13,7 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     conversation_id: uuid.UUID | None = None
     auto_agent: bool = True
+    detail_mode: Literal["concise", "detailed"] = "concise"
 
 
 class CitationOut(BaseModel):
