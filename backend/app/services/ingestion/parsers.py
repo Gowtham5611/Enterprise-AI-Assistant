@@ -82,6 +82,63 @@ def _sort_blocks_reading_order(blocks: list[tuple[Any, ...]], page_width: float)
 _FIND_TABLES_SUPPORTED: bool | None = None
 
 
+def _extract_tables_from_words(page: Any) -> list[str]:
+    """Pure-Python table detector using PyMuPDF word coordinates when _features is unavailable."""
+    try:
+        words = page.get_text("words") or []
+    except Exception:
+        return []
+    if len(words) < 6:
+        return []
+
+    # Group words into visual lines by y-coordinate
+    lines_map: dict[int, list[tuple[float, float, str]]] = {}
+    for w in words:
+        y_bin = round(float(w[1]) / 4.0) * 4
+        lines_map.setdefault(y_bin, []).append((float(w[0]), float(w[2]), str(w[4])))
+
+    sorted_ys = sorted(lines_map.keys())
+    parsed_rows: list[tuple[int, list[str]]] = []
+    for y in sorted_ys:
+        row_words = sorted(lines_map[y], key=lambda item: item[0])
+        cells: list[str] = []
+        cur: list[str] = [row_words[0][2]]
+        prev_x1 = row_words[0][1]
+        for x0, x1, txt in row_words[1:]:
+            if x0 - prev_x1 > 14.0:
+                cells.append(" ".join(cur))
+                cur = [txt]
+            else:
+                cur.append(txt)
+            prev_x1 = max(prev_x1, x1)
+        cells.append(" ".join(cur))
+        parsed_rows.append((y, cells))
+
+    # Find contiguous blocks of >= 3 lines that each have >= 2 columns
+    tables_md: list[str] = []
+    run: list[list[str]] = []
+    prev_y: int | None = None
+    for y, cells in parsed_rows:
+        if len(cells) >= 2 and (prev_y is None or y - prev_y <= 28):
+            run.append(cells)
+        else:
+            if len(run) >= 3:
+                header = run[0]
+                lines = [" | ".join(header)]
+                for r in run[1:]:
+                    lines.append(" | ".join(r))
+                tables_md.append("\n".join(lines))
+            run = [cells] if len(cells) >= 2 else []
+        prev_y = y
+    if len(run) >= 3:
+        header = run[0]
+        lines = [" | ".join(header)]
+        for r in run[1:]:
+            lines.append(" | ".join(r))
+        tables_md.append("\n".join(lines))
+    return tables_md
+
+
 def _extract_tables_markdown(page: Any) -> list[str]:
     """Extract tables from a PyMuPDF page as intact markdown tables."""
     global _FIND_TABLES_SUPPORTED
@@ -93,7 +150,7 @@ def _extract_tables_markdown(page: Any) -> list[str]:
         except Exception:
             _FIND_TABLES_SUPPORTED = False
     if _FIND_TABLES_SUPPORTED is False:
-        return []
+        return _extract_tables_from_words(page)
     tables_md: list[str] = []
     try:
         finder = page.find_tables()
