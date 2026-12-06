@@ -9,3 +9,9 @@
 | --- | --- | --- |
 | First Token Latency | 18878 ms | 25640 ms |
 | Full Answer Latency | 19246 ms | 25828 ms |
+
+## Document Ingestion Throughput (DEV MODE, In-Process Worker)
+- **Date**: 2026-12-06
+- **56-page PDF (`FINAL_REPORT.pdf`, ~3 MB)**: **17.86 s** end-to-end (`parsing` -> `chunking` -> `embedding` batch=64 -> `indexed`)
+- **Small `.txt` (`inj_test_live.txt`)**: **2.22 s** end-to-end
+- **Duplicate SHA-256 PDF upload**: **< 0.2 s** (re-embedding skipped)

@@ -1,66 +1,343 @@
 # Enterprise AI Knowledge & Research Assistant
 
-A production-style, local-first Enterprise RAG, Multi-Agent Research, and Knowledge Management platform with role-based document permissions, hybrid dense + BM25 retrieval, cross-encoder reranking, LangGraph orchestration, MCP tool integration, and an offline retrieval fine-tuning & RAGAS evaluation loop.
+**Permission-aware RAG, Multi-Agent Research and Knowledge Management Engine**
 
-## Architecture
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-14-000000?logo=nextdotjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Qdrant](https://img.shields.io/badge/Qdrant-Vector_DB-DC244C)
+![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-```mermaid
-flowchart LR
-    U[Employee / Admin Browser] --> FE[Next.js 14 Frontend]
-    FE -->|REST + SSE| BE[FastAPI Backend]
-    BE -->|Auth / Metadata / Logs| PG[(PostgreSQL 16)]
-    BE -->|Rate Limit / Cache / Broker| RD[(Redis 7)]
-    BE -->|Raw Files| MN[(MinIO S3)]
-    BE -->|Hybrid Dense + BM25| QD[(Qdrant)]
-    BE -->|Async Jobs| WK[Celery Worker]
-    WK --> MN
-    WK --> QD
-    WK --> PG
-    BE -->|Local LLM| OL[Ollama]
-    BE -->|Metrics| PR[Prometheus]
+Enterprise AI Knowledge & Research Assistant is a distributed platform that lets employees **upload company documents (PDF, DOCX, XLSX, CSV, TXT, MD) and ask questions in a ChatGPT-style interface**. Answers are generated only from the uploaded documents, with page-level citations. It decouples the web application and role-gated REST API (FastAPI) from asynchronous document ingestion (Celery workers or an in-process DEV MODE worker), hybrid retrieval (dense + BM25 with cross-encoder reranking), multi-agent research (LangGraph), tool integration (MCP) and an offline retrieval fine-tuning and evaluation loop.
+
+> The goal: instead of searching through hundreds of pages of HR policies, reports and papers, an employee asks a question and gets a short, grounded, cited answer in seconds, and only from documents they are allowed to see.
+
+---
+
+## System Architecture
+
+```
+                    ┌──────────────────────────┐
+   Browser ────────►│        frontend/         │
+ (Chat, Docs,       │   Next.js 14 + Tailwind  │
+  Research, Admin)  └────────────┬─────────────┘
+                                 │ REST + SSE (streaming)
+                    ┌────────────▼─────────────┐        ┌──────────────────────────┐
+                    │         backend/         │◄──────►│   LLM provider           │
+                    │  FastAPI · JWT · RBAC    │        │   Gemini / Ollama        │
+                    │  RAG · LangGraph · MCP   │        └──────────────────────────┘
+                    └───┬──────┬──────┬────┬───┘
+                        │      │      │    │
+          ┌─────────────▼┐ ┌───▼────┐ ┌▼────▼───┐  ┌────────────┐
+          │ PostgreSQL 16│ │ Redis 7│ │  Qdrant │  │ MinIO (S3) │
+          │ users, docs, │ │ cache, │ │ dense + │  │ raw files  │
+          │ chats, logs  │ │ queue  │ │ BM25    │  └─────▲──────┘
+          └──────▲───────┘ └───▲────┘ └────▲────┘        │
+                 │             │           │             │
+                 └─────────────┴───────────┴─────────────┘
+                              ┌──────────────────────────┐
+                              │   Celery ingestion worker │
+                              │ parse → chunk → embed →   │
+                              │ index → status updates    │
+                              └──────────────────────────┘
 ```
 
-## Quick Start (< 10 Commands)
+### Service Responsibilities
 
-**Local DEV MODE (no Docker required):**
-```powershell
-# On Windows (starts SQLite + persistent local Qdrant + in-process worker + Next.js)
-.\scripts\start.ps1
-# Or via Makefile: make dev
+| Service | Technology | Port | Responsibilities |
+|---|---|---|---|
+| `frontend` | Next.js 14, TypeScript, Tailwind, shadcn/ui, TanStack Query | 3000 | Chat with streaming answers and citations, document management, research and agent pages, admin dashboard. |
+| `backend` | Python 3.11+, FastAPI, SQLAlchemy 2 (async), Alembic | 8000 | Auth (JWT + refresh rotation), RBAC, document API, hybrid retrieval, answer generation, agents, MCP, metrics. |
+| `worker` | Celery + Redis (or in-process `local_worker` in DEV MODE) | n/a | Background ingestion: parsing, OCR fallback, chunking, embedding, indexing, retries, progress & status updates. |
+| `postgres` | PostgreSQL 16 (SQLite `local_demo.db` in DEV MODE) | 5432 | Users, documents, permissions, conversations, feedback, agent runs, usage and audit logs, model versions. |
+| `qdrant` | Qdrant (embedded `local://` path in DEV MODE) | 6333 | Dense and sparse (BM25) vectors with permission payload filters. |
+| `redis` | Redis 7 (`FakeRedis` in DEV MODE) | 6379 | Rate limiting, semantic cache, Celery broker, token revocation. |
+| `minio` | MinIO (S3 compatible; `.local_storage` in DEV MODE) | 9000 | Raw uploaded files. |
+| `ollama` (optional) | Ollama | 11434 | Offline local LLM fallback. |
+| `prometheus` | Prometheus | 9090 | Metrics scraping. |
+
+---
+
+## Key Features and Engineering Highlights
+
+### 1. Grounded RAG Chat (`/chat`)
+- Server-sent-events streaming, so the first words appear quickly.
+- Every answer carries **citations** (`[file, page]`) with `document_id` and `doc_version` metadata that open the exact source page text (or extracted figure image) in a side panel.
+- **Retrieval Inspector** shows the retrieved chunks, scores and per-stage timings; an `answer generated by <model>` badge, a **DEV MODE** / LLM availability banner, and live indexing warnings (`"FINAL_REPORT.pdf is still indexing: 40%"`) make system state visible instead of silent.
+- If the evidence is missing, the assistant answers *"I could not find this in the available documents."* instead of guessing.
+- Conflicting values across document versions are reported side by side with both citations.
+- Permission-scoped Redis semantic cache (cosine >= 0.95), thumbs up/down feedback, conversation history and Markdown export.
+
+### 2. Document Ingestion Pipeline (`/documents`)
+- Multi-file drag-and-drop upload (magic-byte validation, size limits, ZIP-bomb protection) into MinIO / local storage.
+- Live stage & progress tracking: `queued → parsing (page n/N) → chunking → embedding (batch n/M) → indexed` (or `failed` with an error message and Retry button), polled in real time in the UI.
+- PDF parsing with PyMuPDF (two-column layout handling, repeated header/footer stripping) and **parallel pytesseract OCR only for pages without text**; DOCX, XLSX/CSV (tables kept intact), TXT and MD.
+- Section-aware chunking (500-700 tokens, 100 overlap) with the document name, page and section stored in every chunk, plus SHA-256 content-hash deduplication.
+- **Document Cards**: structured, span-verified summaries per document (title, authors, guide, dataset, models, metrics) for metadata-style questions.
+- Placeholder down-weighting (for example `[Guide Name]`, `Student Name 1`) and duplicate/version detection.
+
+### 3. Hybrid Retrieval, Reranking and Guardrails
+- Query classifier (metadata, list/summary, numeric, comparison, unanswerable) controls retrieval depth.
+- `BAAI/bge-small-en-v1.5` dense vectors + `fastembed` BM25, fused with **Reciprocal Rank Fusion**, then a **cross-encoder reranker** (`BAAI/bge-reranker-base`, ONNX `fastembed` backend on CPU).
+- Prompt-injection stripping on retrieved text, optional PII masking, and an async post-streaming faithfulness verifier that checks claims against the cited chunks.
+
+### 4. Role-Based Document Permissions
+- Visibility levels `private | department | company | custom_roles`, enforced in one place and reused by PostgreSQL/SQLite queries, Qdrant payload filters, the semantic cache, MCP tools, Knowledge Graph explorer, Text-to-SQL datasets, and LangGraph agents.
+- Roles `admin`, `manager`, `employee`. An employee can never retrieve a restricted chunk.
+
+### 5. Multi-Agent Research (`/research`, `/agents`)
+- LangGraph graph: `supervisor → {research, doc_analysis, data_analysis, report} → supervisor → END`.
+- Structured metric extraction with evidence quotes; degenerate series (for example a year read as a value) are rejected, and if no figures exist the report says so instead of inventing numbers.
+- AST-validated, time-limited **calculation sandbox**; side-by-side document comparison; DOCX and PDF report export; live step timeline over SSE.
+
+### 6. MCP Tool Integration
+- Permission-aware MCP server (`search_documents`, `get_document`, `list_documents`, `run_calculation`, `generate_report`) over stdio and streamable HTTP, plus a client used by the agents, with audit logging of every tool call.
+
+### 7. Offline Training and Evaluation Loop
+The LLM is **not** trained from scratch. The retrieval stack is fine-tuned and measured on the company's own documents:
+
+1. `generate_synthetic_qa.py` creates questions from document chunks.
+2. `mine_hard_negatives.py` finds confusing wrong chunks.
+3. `finetune_embeddings.py` and `finetune_reranker.py` fine-tune the embedder and reranker.
+4. `evaluate.py` runs RAGAS (faithfulness, answer relevancy, context precision/recall) plus recall@5, MRR@10, nDCG@10 on a held-out golden set.
+5. `promote.py` promotes the candidate only if it beats the baseline, then re-indexes; rollback is supported.
+6. User feedback (thumbs up/down) feeds the next training round.
+
+### 8. Admin Dashboard
+- Users and roles, document permissions, usage and token statistics, latency (p50/p95), cache hit rate, error and audit logs, feedback review, evaluation runs, model versions, MCP servers, and Knowledge Graph explorer (`/admin/graph`).
+
+### 9. Security and Observability
+- Argon2 password hashing, JWT access (15 min) and refresh (7 days) tokens with rotation and reuse detection, login lockout, Redis rate limiting, security headers, strict CORS, request IDs through logs and Celery tasks.
+- Prometheus metrics for request, retrieval, rerank and LLM latency, ingestion duration and queue length; optional Langfuse tracing.
+
+---
+
+## Repository Layout
+
+```
+enterprise-ai-assistant/
+├── docker-compose.yml          # Dev stack (frontend, backend, worker, postgres, redis, qdrant, minio, ollama, prometheus)
+├── docker-compose.prod.yml     # Production stack behind nginx
+├── Makefile                    # up, down, dev, seed, test, lint, eval, eval-qa, train, reindex, verify
+├── .env.example                # All configuration (copy to .env)
+├── scripts/                    # start.ps1, run_local_backend.py, seed.py, make_sample_docs.py, reindex.py, eval_qa.py, eval_ablation.py, verify_acceptance.py, load_test.py, backup.sh, restore.sh
+├── infra/                      # prometheus.yml, nginx.conf, grafana-dashboard.json, ollama-entrypoint.sh
+├── backend/
+│   ├── Dockerfile
+│   ├── pyproject.toml
+│   ├── app/
+│   │   ├── main.py, config.py, deps.py
+│   │   ├── core/               # security, logging, rate limiting, errors
+│   │   ├── db/                 # SQLAlchemy models, session, Alembic migrations
+│   │   ├── api/                # auth, users, documents, datasets, chat, research, agents, feedback, admin, health
+│   │   ├── services/
+│   │   │   ├── ingestion/      # parsers, chunker, contextual, multimodal, pipeline, document cards
+│   │   │   ├── retrieval/      # embeddings, vector store, hybrid, reranker, query rewrite, cache
+│   │   │   ├── graph/          # NetworkX Knowledge Graph (GraphRAG)
+│   │   │   ├── sql/            # sqlglot-validated Text-to-SQL over CSV/XLSX
+│   │   │   ├── llm/            # provider abstraction (Gemini, Ollama, OpenAI), prompts
+│   │   │   ├── rag/            # chain, citations, guardrails
+│   │   │   ├── agents/         # LangGraph graph, supervisor, research, analysis, data, report, sandbox, memory
+│   │   │   ├── mcp/            # MCP server and client
+│   │   │   └── reports/        # DOCX / PDF exporter
+│   │   └── workers/            # Celery app/tasks + DEV MODE local_worker
+│   ├── training/               # synthetic QA, hard negatives, fine-tuning, evaluate, promote, ablation
+│   └── tests/                  # pytest suites and QA fixtures
+├── frontend/
+│   ├── Dockerfile
+│   ├── src/app/                # pages: login, dashboard, documents, chat, research, agents, admin/*
+│   ├── src/components/         # UI components (chat workspace, documents table, citation panel)
+│   └── e2e/                    # Playwright tests and screenshot capture
+├── notebooks/                  # train_on_colab.ipynb
+├── models/                     # fine-tuned model versions (gitignored)
+└── docs/                       # ARCHITECTURE, API, TRAINING, EVALUATION, QA_EVAL, PERFORMANCE, INGESTION_DEBUG, STATUS, ASSUMPTIONS, RUNBOOK, DEPLOYMENT, INTERVIEW_GUIDE, RESUME, screenshots/
 ```
 
-**Full Docker Stack:**
+---
+
+## Quickstart Guide
+
+### Prerequisites
+- Docker Desktop (recommended), or Python 3.11+ + Node 20 for local mode
+- A Gemini API key **or** Ollama installed (an LLM is required for answers)
+
+### Option 1: Docker Compose (Recommended)
+
 ```bash
+# 1. Clone
+git clone https://github.com/Gowtham5611/Enterprise-AI-Assistant.git
+cd Enterprise-AI-Assistant
+
+# 2. Configure (set GEMINI_API_KEY, or leave empty and use Ollama)
 cp .env.example .env
-docker compose --profile local-llm up --build -d
-# Wait for init job to run Alembic migrations + scripts/seed.py
+
+# 3. Launch everything (migrations and seed data run automatically)
+docker compose up --build -d
+
+# 4. Optional: offline local LLM
+docker compose --profile local-llm up -d
 docker compose exec ollama ollama pull llama3.2:3b
-# Open http://localhost:3000 (API docs: http://localhost:8000/docs)
 ```
 
-Demo accounts (auto-seeded):
-- **Admin**: `admin@company.com` / `Admin123!` (HR)
-- **Manager**: `manager@company.com` / `Manager123!` (Finance)
-- **Employee**: `employee@company.com` / `Employee123!` (HR)
+Open `http://localhost:3000`. API docs: `http://localhost:8000/docs`.
 
-## Key Features
-- **Grounded RAG Chat (`/chat`)**: SSE streaming, page-level citation chips + full-page citation side panel, Retrieval Inspector debug toggle, `"answer generated by <model>"` badge, LLM availability banner, Redis semantic cache (`>= 0.95` cosine, permission-scoped), thumbs up/down feedback, Markdown export.
-- **Document Ingestion (`/documents`)**: Multi-file upload (PDF two-column + header/footer stripping + pytesseract OCR, DOCX, XLSX, CSV, TXT, MD) to MinIO, Celery pipeline (`queued -> parsing -> chunking -> embedding -> indexed`), 500–700 token section-prefixed chunking, span-verified Document Cards, placeholder down-weighting, and version/duplicate detection.
-- **Hybrid Retrieval & Guardrails**: Query classifier + multi-query expansion -> `BAAI/bge-small-en-v1.5` dense + `fastembed` BM25 RRF fusion (top 40) -> `BAAI/bge-reranker-base` (top 8/15) -> prompt-injection stripping, PII masking toggle, two-pass LLM faithfulness verification.
-- **Role-Based Permissions**: Centralized enforcement (`private | department | company | custom_roles`) across PostgreSQL, Qdrant payload filters, semantic cache, MCP tools, and LangGraph agents.
-- **Multi-Agent Research (`/research`, `/agents`)**: LangGraph `supervisor -> {research, doc_analysis, data_analysis, report} -> supervisor -> END` with structured JSON metric extraction + degenerate-series rejection, AST-validated calculation sandbox, side-by-side document comparison, and DOCX/PDF export.
-- **MCP Integration**: Permission-aware FastMCP server (`stdio` and `streamable-http`) + client audit logging.
-- **Offline Retrieval Fine-Tuning & Evaluation (`make train`, `/admin/evaluation`)**: Synthetic QA generation, hard-negative mining, `MultipleNegativesRankingLoss` embedding fine-tuning, CrossEncoder reranker fine-tuning, RAGAS evaluation, and gated model promotion/rollback.
+### Option 2: Local Development (Without Docker)
 
-## Tech Choices & Limitations
-- **Local-first by default**: Ollama + `sentence-transformers` + `fastembed` + Qdrant + MinIO run with zero paid API keys; Gemini and OpenAI are optional via `LLM_PROVIDER` / `EMBEDDING_PROVIDER`.
-- **Limitations**: CPU fine-tuning and local 3B LLM inference are slower than GPU-accelerated hosting; for faster local testing on CPU-only laptops, set `LLM_PROVIDER=gemini` with a free API key in `.env`.
+On Windows (one command):
+```powershell
+.\scripts\start.ps1
+```
 
-## Measured Results (Verified in `docs/`)
-- **FedSecureAI 40-Question QA Eval (`docs/QA_EVAL.md`, `scripts/eval_qa.py`)**: **36/40 (90.00%) overall**, **20/20 (100.00%) dev**, **16/20 (80.00%) held-out**, **5/5 (100.00%) unanswerable**, **96.67% Recall@5**, and **0 placeholder / 0 raw-chunk answers** with `gemini-3.5-flash-lite` + `BAAI/bge-small-en-v1.5` + `BAAI/bge-reranker-base`.
-- **M3/M4/M5 Ablation (`docs/EVALUATION.md`, `scripts/eval_ablation.py`)**: **100.00% Recall@5** and **0.9611 MRR@10** across `baseline_hybrid` (96 chunks), `+contextual` (96 chunks), `+contextual+multimodal` (108 chunks), and `+contextual+multimodal+graph` (108 chunks) on the 30 answerable FedSecureAI document questions.
-- **Latency (`docs/PERFORMANCE.md`)**: **18,878 ms** median / **25,640 ms** p95 first-token and **19,246 ms** median / **25,828 ms** p95 full-answer latency under 15-RPM rate-limit pacing (`4.5s` sleep included in `eval_qa.py`); **10,047 ms** end-to-end live SSE `/api/v1/chat` request.
-- **Automated Test & Build Gates**: **38/38 backend `pytest`**, **0 `ruff` errors**, **3/3 frontend `vitest`**, **0 TypeScript/ESLint errors**, and **20/20 Next.js production routes** built cleanly.
+Or manually in two terminals:
+```bash
+# Backend
+cd backend
+python -m venv .venv
+.\.venv\Scripts\activate          # Windows (use: source .venv/bin/activate on Linux/macOS)
+pip install -e .
+python ../scripts/run_local_backend.py     # DEV MODE: SQLite + embedded Qdrant + in-process worker
 
-## Resume-Ready Summary
-Built an end-to-end **Enterprise AI Knowledge & Research Assistant** (FastAPI, Next.js 14, PostgreSQL 16 / SQLite DEV MODE, Qdrant, Redis, MinIO, Celery, LangGraph, MCP) featuring permission-filtered hybrid dense+BM25 retrieval, cross-encoder reranking, Contextual Retrieval, Multimodal PDF figure indexing, GraphRAG (`/admin/graph`), `sqlglot`-validated Text-to-SQL over CSV/XLSX datasets, and an automated retrieval fine-tuning + RAGAS evaluation pipeline—achieving **90.00% overall (100% dev, 100% unanswerable)** on the 40-question FedSecureAI QA suite and **100.00% Recall@5 / 0.9611 MRR@10** with **38/38 backend** and **3/3 frontend** automated tests passing.
+# Frontend (new terminal)
+cd frontend
+npm install
+npm run build && node .next/standalone/server.js
+```
+
+> DEV MODE is for quick testing. Use Docker Compose for the real stack (PostgreSQL, Qdrant, Redis, MinIO, Celery worker).
+
+### Key Environment Variables
+
+| Variable | Purpose | Example |
+|---|---|---|
+| `LLM_PROVIDER` | `gemini`, `ollama` or `openai` | `gemini` |
+| `GEMINI_API_KEY` | Required for Gemini (never commit it) | `...` |
+| `GEMINI_MODEL` | Fast model for answers and helper calls | `gemini-3.5-flash-lite` |
+| `OLLAMA_MODEL` | Offline fallback model | `llama3.2:3b` |
+| `EMBEDDING_PROVIDER` | `local` (bge-small) or an API provider | `local` |
+| `RETRIEVAL_SCORE_THRESHOLD` | Minimum reranker score to keep a chunk | `0.01` |
+| `ALLOW_LOCAL_FALLBACKS` | Allows demo-only shortcuts (keep `false`) | `false` |
+| `JWT_SECRET_KEY` | Change in production | random 64+ chars |
+
+---
+
+## Endpoints and Web Application
+
+| Interface | URL | Description |
+|---|---|---|
+| Web App | http://localhost:3000 | Chat, Documents, Research, Agents, Dashboard, Admin |
+| Swagger / OpenAPI | http://localhost:8000/docs | Interactive API explorer |
+| Health | http://localhost:8000/health | Liveness |
+| Deep Health | http://localhost:8000/api/v1/health/deep | DB, vector store, worker, embedder, reranker and LLM checks with latency |
+| Metrics | http://localhost:8000/metrics | Prometheus metrics |
+| Prometheus | http://localhost:9090 | Metrics UI |
+
+### Demo Accounts (auto-seeded)
+
+| Role | Email | Password | Department |
+|---|---|---|---|
+| Admin | `admin@company.com` | `Admin123!` | HR |
+| Manager | `manager@company.com` | `Manager123!` | Finance |
+| Employee | `employee@company.com` | `Employee123!` | HR |
+
+> Change these passwords before any real deployment.
+
+### Example Questions to Try
+
+- "How many paid leaves can an employee take in a year?" (from the generated HR policy)
+- "Analyze the annual report and summarize revenue growth" (Research page, uses the calculation sandbox)
+- As the employee user, ask about salaries to see the permission filter refuse restricted content.
+
+---
+
+## How It Works (A to Z)
+
+1. **Upload** a document. It is validated, checked against SHA-256 content hashes for duplicates, stored in MinIO/local storage, and queued only after verifying an active worker.
+2. The **worker** (Celery in Docker, or in-process `local_worker` in DEV MODE) picks it up: parse pages (parallel OCR only if needed), clean, chunk, create Document Cards, embed in batches of 64, and write vectors plus metadata to Qdrant. Status moves `queued → parsing → chunking → embedding → indexed`.
+3. You **ask a question**. The backend classifies it, checks if any accessible documents are still processing, retrieves with a permission filter, reranks, and builds a context.
+4. The **LLM** writes the answer from that context only, streaming tokens; citations are attached.
+5. A **verifier** checks that the answer is supported by the cited chunks.
+6. For research tasks, the **LangGraph supervisor** routes work to the research, analysis, data and report agents.
+7. **Feedback and logs** feed evaluation and the offline training loop, and the best model is promoted and re-indexed.
+
+---
+
+## Testing and Verification
+
+```bash
+# Backend: lint and tests
+cd backend && ruff check app tests training ../scripts && python -m pytest -v
+
+# Frontend: types, lint, unit tests, build
+cd frontend && npx tsc --noEmit && npm run lint && npm test && npm run build
+
+# End-to-end acceptance suite against the running stack (writes docs/ACCEPTANCE_REPORT.md)
+make verify
+
+# Question-answer regression on the FedSecureAI test documents (writes docs/QA_EVAL.md)
+make eval-qa
+
+# Retrieval ablation benchmark (writes docs/EVALUATION.md)
+python scripts/eval_ablation.py
+
+# Retrieval training and evaluation
+make train
+make eval
+```
+
+### Measured Results
+
+| Check | Result | Conditions |
+|---|---|---|
+| FedSecureAI 40-question QA pass rate | **36 / 40 (90.00%)** overall; **20 / 20 (100.00%)** dev; **16 / 20 (80.00%)** held-out; **5 / 5 (100%)** unanswerable | `docs/QA_EVAL.md` (`gemini-3.5-flash-lite` + `bge-small` + `bge-reranker-base`, 0 placeholder/raw-chunk answers) |
+| FedSecureAI retrieval Recall@5 / MRR@10 | **100.00% Recall@5**, **0.9611 MRR@10** (ablation); **96.67% (29 / 30)** in QA run | `docs/EVALUATION.md`, `docs/QA_EVAL.md` |
+| Chat latency (eval suite / live SSE) | **18,878 ms** median first-token, **19,246 ms** median total (includes 4.5s 15-RPM sleep); **10,047 ms** live SSE `/api/v1/chat` | `docs/PERFORMANCE.md` (CPU ONNX reranking + Gemini Free Tier) |
+| Document ingestion throughput (DEV MODE) | **17.86 s** for 56-page PDF (~3 MB); **2.22 s** for `.txt`; **< 0.2 s** duplicate SHA-256 skip | `docs/PERFORMANCE.md` |
+
+---
+
+## Roadmap (Advanced Retrieval)
+
+- [x] **Contextual retrieval**: LLM-generated context sentence per chunk before embedding (`backend/app/services/ingestion/contextual.py`).
+- [x] **Multimodal RAG**: vision-model descriptions of figures, charts and complex tables with page citations (`backend/app/services/ingestion/multimodal.py`).
+- [x] **GraphRAG**: evidence-backed entity and relation graph across documents, with a graph viewer (`/admin/graph`).
+- [x] **Text-to-SQL + RAG**: read-only, `sqlglot`-validated SQL over uploaded CSV/XLSX datasets (`/api/v1/datasets`).
+- [ ] Per-stage latency targets met on CPU (first token under 2.5 s).
+
+---
+
+## Troubleshooting
+
+- **Document stuck in `queued`**:
+  - *Cause*: In DEV MODE, `_enqueue_ingestion` previously called Celery `.delay()` when `ALLOW_LOCAL_FALLBACKS=false`, blocking 40s on missing Redis and swallowing the `OperationalError` after committing `status="queued"`.
+  - *Fix*: DEV MODE now runs an in-process `asyncio.Queue` worker (`backend/app/workers/local_worker.py`), verifies worker liveness before setting `queued` (returning `503` if down), recovers stuck jobs on startup, and shows live progress bars + Retry buttons on `/documents`. Check `/api/v1/health/deep` (`checks.celery.alive === true`).
+- **`401 Unauthorized` after restart**:
+  - *Cause*: Access tokens expire after 15 minutes or when `JWT_SECRET_KEY` changes between restarts.
+  - *Fix*: `frontend/src/lib/api.ts` automatically refreshes via `/auth/refresh` (including SSE chat streams) and redirects to `/login` if the refresh token is invalid. Sign in again if the secret rotated.
+- **`LLM not available` banner**:
+  - *Cause*: Neither `GEMINI_API_KEY` nor a running Ollama instance (`http://localhost:11434`) is reachable.
+  - *Fix*: Set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env`, or start Ollama and pull `llama3.2:3b`.
+- **Slow answers on CPU**:
+  - *Cause*: Cold PyTorch `CrossEncoder` loading or Gemini Free Tier 15-RPM rate limits.
+  - *Fix*: The reranker now uses the ONNX `fastembed` backend for HuggingFace models (~3s warm load) capped at 16 candidates, and models are warmed at startup.
+
+---
+
+## Tech Choices and Limitations
+
+- **Why hybrid retrieval**: dense vectors capture meaning, BM25 captures exact terms (names, numbers); RRF combines them without tuning weights, and the cross-encoder fixes the ordering.
+- **Why permission filtering at retrieval time**: filtering only the final answer can leak text through citations, caches and tools; filtering the search itself cannot.
+- **Why Document Cards**: questions like "who is the guide?" live on front-matter pages that normal chunk search often ranks poorly.
+- **Limitations**: CPU reranking and fine-tuning are slow; local 3B models are weaker than hosted models; test documents are small and partly synthetic; Docker deployment and backup scripts must be verified on your own machine; evaluation numbers depend on the question set and should be reproduced before quoting.
+
+---
+
+## Contributing and Security
+
+See `CONTRIBUTING.md` and `SECURITY.md`. Never commit `.env` or API keys. Report vulnerabilities privately.
+
+## License
+
+MIT. See `LICENSE`.
