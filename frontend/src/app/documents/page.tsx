@@ -32,11 +32,12 @@ interface PagePreview {
 export default function DocumentsPage() {
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
+  const user = useAuthStore((s) => s.user);
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
   const [folderFilter, setFolderFilter] = React.useState("");
   const [tagFilter, setTagFilter] = React.useState("");
-  const [visibility, setVisibility] = React.useState<DocumentItem["visibility"]>("company");
+  const [visibility, setVisibility] = React.useState<DocumentItem["visibility"]>("private");
   const [uploadFolder, setUploadFolder] = React.useState("/");
   const [uploadTags, setUploadTags] = React.useState("");
   const [uploading, setUploading] = React.useState(false);
@@ -297,6 +298,7 @@ export default function DocumentsPage() {
           ) : (
             <DocumentsTable
               docs={docsQuery.data?.items ?? []}
+              isAdmin={user?.role === "admin"}
               onPreview={(d) => setPreviewDoc(d)}
               onEditPerm={(d) => {
                 setPermDoc(d);

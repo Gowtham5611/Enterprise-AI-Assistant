@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 export interface DocumentItem {
   id: string;
   owner_id: string;
+  owner_email?: string | null;
   filename: string;
   mime: string;
   size: number;
@@ -53,6 +54,7 @@ function formatBytes(bytes: number) {
 
 export function DocumentsTable({
   docs,
+  isAdmin = false,
   onPreview,
   onEditPerm,
   onReprocess,
@@ -60,6 +62,7 @@ export function DocumentsTable({
   onDownload,
 }: {
   docs: DocumentItem[];
+  isAdmin?: boolean;
   onPreview: (doc: DocumentItem) => void;
   onEditPerm: (doc: DocumentItem) => void;
   onReprocess: (id: string) => void;
@@ -81,6 +84,7 @@ export function DocumentsTable({
           <tr>
             <th className="px-4 py-3">File</th>
             <th className="px-4 py-3">Status</th>
+            {isAdmin && <th className="px-4 py-3">Owner</th>}
             <th className="px-4 py-3">Visibility</th>
             <th className="px-4 py-3">Folder / Tags</th>
             <th className="px-4 py-3">Pages</th>
@@ -132,6 +136,11 @@ export function DocumentsTable({
                   )}
                 </div>
               </td>
+              {isAdmin && (
+                <td className="px-4 py-3 text-xs text-muted-foreground">
+                  {doc.owner_email || doc.owner_id.slice(0, 8)}
+                </td>
+              )}
               <td className="px-4 py-3">
                 <Badge variant="outline">
                   {doc.visibility} ({doc.department})

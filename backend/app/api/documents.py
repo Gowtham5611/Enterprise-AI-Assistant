@@ -16,7 +16,7 @@ from app.core.errors import AppError, ForbiddenError, NotFoundError
 from app.core.logging import get_logger
 from app.core.rate_limit import get_client_ip
 from app.db.models import AuditLog, Document, DocumentAccess, User
-from app.deps import get_current_user, get_db, rate_limit_user
+from app.deps import get_current_user, get_db, get_redis, rate_limit_user
 from app.schemas.common import MessageResponse, PaginatedResponse
 from app.schemas.document import (
     DocumentOut,
@@ -130,13 +130,20 @@ def _enqueue_ingestion(doc_id: uuid.UUID) -> None:
 async def _get_doc_or_404(db: AsyncSession, doc_id: uuid.UUID) -> Document:
     result = await db.execute(
         select(Document)
-        .options(selectinload(Document.access_entries))
+        .options(selectinload(Document.access_entries), selectinload(Document.owner))
         .where(Document.id == doc_id)
     )
     doc = result.scalar_one_or_none()
     if doc is None:
         raise NotFoundError("Document not found")
     return doc
+
+
+def _doc_to_out(doc: Document) -> DocumentOut:
+    out = DocumentOut.model_validate(doc)
+    if getattr(doc, "owner", None) is not None:
+        out.owner_email = doc.owner.email
+    return out
 
 
 @router.post(
@@ -155,6 +162,7 @@ async def upload_documents(
     allowed_roles: str = Form(""),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis_client: object = Depends(get_redis),
 ) -> list[DocumentOut]:
     """Upload one or more documents, store in MinIO, and queue ingestion."""
     settings = get_settings()
@@ -190,16 +198,15 @@ async def upload_documents(
         import hashlib
 
         content_hash = hashlib.sha256(data).hexdigest()
+        dup_stmt = apply_document_access_filter(
+            select(Document).where(
+                Document.content_hash == content_hash,
+                Document.status == "indexed",
+            ),
+            current_user,
+        )
         existing_dup = (
-            await db.execute(
-                select(Document)
-                .where(
-                    Document.content_hash == content_hash,
-                    Document.status == "indexed",
-                )
-                .order_by(Document.created_at.desc())
-                .limit(1)
-            )
+            await db.execute(dup_stmt.order_by(Document.created_at.desc()).limit(1))
         ).scalar_one_or_none()
         if existing_dup is None:
             _ensure_worker_ready()
@@ -285,11 +292,15 @@ async def upload_documents(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             ) from exc
 
-    # Reload with access_entries
+    from app.services.retrieval.cache import invalidate_semantic_cache
+
+    await invalidate_semantic_cache(redis_client)
+
+    # Reload with access_entries and owner
     reloaded: list[DocumentOut] = []
     for doc in created_docs:
         loaded = await _get_doc_or_404(db, doc.id)
-        reloaded.append(DocumentOut.model_validate(loaded))
+        reloaded.append(_doc_to_out(loaded))
     return reloaded
 
 
@@ -305,7 +316,9 @@ async def list_documents(
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[DocumentOut]:
     """List documents visible to the current user with filtering and pagination."""
-    stmt = select(Document).options(selectinload(Document.access_entries))
+    stmt = select(Document).options(
+        selectinload(Document.access_entries), selectinload(Document.owner)
+    )
     stmt = apply_document_access_filter(stmt, current_user)
 
     if status_filter:
@@ -324,7 +337,7 @@ async def list_documents(
     items = all_matching[start : start + page_size]
 
     return PaginatedResponse(
-        items=[DocumentOut.model_validate(d) for d in items],
+        items=[_doc_to_out(d) for d in items],
         total=total,
         page=page,
         page_size=page_size,
@@ -336,6 +349,7 @@ async def get_document(
     doc_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis_client: object = Depends(get_redis),
 ) -> DocumentOut:
     """Get metadata for a single document."""
     doc = await _get_doc_or_404(db, doc_id)
@@ -351,6 +365,7 @@ async def update_document(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis_client: object = Depends(get_redis),
 ) -> DocumentOut:
     """Update document visibility, tags, folder, or explicit role/user access."""
     doc = await _get_doc_or_404(db, doc_id)
@@ -387,7 +402,22 @@ async def update_document(
     )
     await db.commit()
     updated = await _get_doc_or_404(db, doc_id)
-    return DocumentOut.model_validate(updated)
+
+    try:
+        from app.services.retrieval.cache import invalidate_semantic_cache
+        from app.services.retrieval.vector_store import update_document_permissions_in_qdrant
+
+        roles_for_qdrant = [e.role for e in updated.access_entries if e.role] + [
+            str(e.user_id) for e in updated.access_entries if e.user_id
+        ]
+        await update_document_permissions_in_qdrant(
+            updated.id, updated.visibility, updated.department, roles_for_qdrant
+        )
+        await invalidate_semantic_cache(redis_client)
+    except Exception as exc:
+        logger.warning("permission_sync_failed", document_id=str(doc_id), error=str(exc))
+
+    return _doc_to_out(updated)
 
 
 @router.delete("/{doc_id}", response_model=MessageResponse)
@@ -396,6 +426,7 @@ async def delete_document(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis_client: object = Depends(get_redis),
 ) -> MessageResponse:
     """Delete a document from MinIO, Qdrant, and PostgreSQL."""
     doc = await _get_doc_or_404(db, doc_id)
@@ -423,6 +454,12 @@ async def delete_document(
     )
     await db.delete(doc)
     await db.commit()
+    try:
+        from app.services.retrieval.cache import invalidate_semantic_cache
+
+        await invalidate_semantic_cache(redis_client)
+    except Exception:
+        pass
     return MessageResponse(message="Document deleted")
 
 
@@ -431,6 +468,7 @@ async def reprocess_document(
     doc_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis_client: object = Depends(get_redis),
 ) -> DocumentOut:
     """Re-queue an existing document for parsing, chunking, and embedding."""
     doc = await _get_doc_or_404(db, doc_id)

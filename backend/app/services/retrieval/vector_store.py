@@ -216,6 +216,37 @@ async def upsert_document_chunks(
     return total_points
 
 
+async def update_document_permissions_in_qdrant(
+    document_id: uuid.UUID,
+    visibility: str,
+    department: str,
+    allowed_roles: list[str],
+) -> None:
+    """Update permission payload fields on all Qdrant points for `document_id` immediately."""
+    settings = get_settings()
+    client = get_qdrant_client()
+    try:
+        client.set_payload(
+            collection_name=settings.QDRANT_COLLECTION,
+            payload={
+                "visibility": visibility,
+                "department": department,
+                "allowed_roles": allowed_roles,
+            },
+            points=Filter(
+                must=[
+                    FieldCondition(
+                        key="document_id",
+                        match=MatchValue(value=str(document_id)),
+                    )
+                ]
+            ),
+            wait=True,
+        )
+    except Exception as exc:
+        logger.warning("qdrant_set_payload_failed", document_id=str(document_id), error=str(exc))
+
+
 async def delete_document_vectors(document_id: uuid.UUID) -> None:
     """Delete all Qdrant points belonging to a document."""
     settings = get_settings()

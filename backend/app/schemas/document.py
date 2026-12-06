@@ -23,6 +23,7 @@ class DocumentOut(BaseModel):
 
     id: uuid.UUID
     owner_id: uuid.UUID
+    owner_email: str | None = None
     filename: str
     mime: str
     size: int

@@ -30,18 +30,40 @@ def _normalize_query(q: str) -> str:
     return " ".join(q.strip().lower().split())
 
 
+async def _get_cache_version(redis_client: Any) -> str:
+    if redis_client is None:
+        return "0"
+    try:
+        v = await redis_client.get("semcache:version")
+        return str(v.decode() if isinstance(v, bytes) else (v or "0"))
+    except Exception:
+        return "0"
+
+
+async def invalidate_semantic_cache(redis_client: Any) -> None:
+    """Bump the global semantic cache version so permission/doc changes take effect immediately."""
+    if redis_client is None:
+        return
+    try:
+        await redis_client.incr("semcache:version")
+    except Exception as exc:
+        logger.warning("semantic_cache_invalidate_error", error=str(exc))
+
+
 async def get_cached_answer(
     redis_client: Any,
     user: User,
     query: str,
     query_embedding: list[float],
+    detail_mode: str = "concise",
 ) -> dict[str, Any] | None:
-    """Check exact-match and >0.95 semantic similarity cache scoped by permissions."""
+    """Check exact-match and >0.95 semantic similarity cache scoped by permissions and mode."""
     if redis_client is None:
         return None
 
     settings = get_settings()
-    scope = get_permission_scope_key(user)
+    ver = await _get_cache_version(redis_client)
+    scope = f"{get_permission_scope_key(user)}:v={ver}:mode={detail_mode}"
     norm_q = _normalize_query(query)
     exact_key = f"semcache:exact:{scope}:{hashlib.sha256(norm_q.encode()).hexdigest()}"
 
@@ -68,6 +90,7 @@ async def set_cached_answer(
     query: str,
     query_embedding: list[float],
     payload: dict[str, Any],
+    detail_mode: str = "concise",
 ) -> None:
     """Store an answer + citations in the permission-scoped Redis cache."""
     if redis_client is None:
@@ -75,7 +98,8 @@ async def set_cached_answer(
 
     settings = get_settings()
     ttl = settings.SEMANTIC_CACHE_TTL_SECONDS
-    scope = get_permission_scope_key(user)
+    ver = await _get_cache_version(redis_client)
+    scope = f"{get_permission_scope_key(user)}:v={ver}:mode={detail_mode}"
     norm_q = _normalize_query(query)
     exact_key = f"semcache:exact:{scope}:{hashlib.sha256(norm_q.encode()).hexdigest()}"
     vec_list_key = f"semcache:vecs:{scope}"
