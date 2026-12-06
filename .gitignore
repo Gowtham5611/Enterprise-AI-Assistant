@@ -1,0 +1,30 @@
+# Environment
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+
+# Data & artifacts
+backend/training/data/*.jsonl
+backend/training/models/
+backend/.local_storage/
+.coverage*
+*.db
+*.sqlite3

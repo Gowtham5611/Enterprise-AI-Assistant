@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: |
+          cd backend
+          pip install --upgrade pip
+          pip install -e ".[dev]" pip-audit
+      - name: Ruff lint
+        run: |
+          cd backend
+          ruff check app tests training ../scripts
+      - name: Pytest with coverage
+        run: |
+          cd backend
+          pytest -v --cov=app/services --cov-report=term-missing
+      - name: Dependency vulnerability scan (pip-audit)
+        continue-on-error: true
+        run: |
+          cd backend
+          pip-audit --desc
+      - name: RAGAS smoke eval & threshold gate
+        run: |
+          cd backend
+          python -c "import sys; sys.path.insert(0, '..'); from scripts.seed import build_golden_set; build_golden_set()"
+          python training/evaluate.py --no-db
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & test frontend
+        run: |
+          cd frontend
+          npm ci || npm install
+          npm run typecheck
+          npm run lint
+          npm run test
+          npm run build
+      - name: npm audit
+        continue-on-error: true
+        run: |
+          cd frontend
+          npm audit --audit-level=high
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose & build images
+        run: |
+          docker compose config --quiet
+          docker compose build
