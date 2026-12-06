@@ -146,23 +146,38 @@ def _ocr_pixmap(pix_bytes: bytes) -> str:
         return ""
 
 
-def parse_pdf(data: bytes) -> list[ParsedPage]:
-    """Extract block-sorted text (two-column aware), intact tables, and OCR for empty pages."""
+def parse_pdf(
+    data: bytes,
+    on_page: Any | None = None,
+) -> list[ParsedPage]:
+    """Extract block-sorted text (two-column aware), tables, and parallel OCR for empty pages."""
+    from concurrent.futures import ThreadPoolExecutor
+
     import fitz
 
     raw_pages: list[tuple[int, str, list[str]]] = []
+    ocr_targets: list[tuple[int, bytes]] = []
     with fitz.open(stream=data, filetype="pdf") as doc:
+        total_pages = len(doc)
         for idx, page in enumerate(doc, start=1):
             blocks = page.get_text("blocks") or []
             block_texts = _sort_blocks_reading_order(blocks, float(page.rect.width or 612.0))
             text = "\n\n".join(block_texts).strip()
             if len(text) < 15:
                 pix = page.get_pixmap(dpi=200)
-                ocr_text = _ocr_pixmap(pix.tobytes("png"))
-                if ocr_text:
-                    text = ocr_text
+                ocr_targets.append((idx - 1, pix.tobytes("png")))
             tables_md = _extract_tables_markdown(page)
             raw_pages.append((idx, text, tables_md))
+            if on_page is not None and (idx == 1 or idx % 10 == 0 or idx == total_pages):
+                on_page(idx, total_pages)
+
+    if ocr_targets:
+        with ThreadPoolExecutor(max_workers=min(4, len(ocr_targets))) as pool:
+            ocr_results = list(pool.map(lambda item: (item[0], _ocr_pixmap(item[1])), ocr_targets))
+        for page_pos, ocr_text in ocr_results:
+            if ocr_text:
+                idx, _old_text, tables_md = raw_pages[page_pos]
+                raw_pages[page_pos] = (idx, ocr_text, tables_md)
 
     # Strip repeated headers and footers across multi-page PDFs
     first_lines: Counter[str] = Counter()
@@ -389,11 +404,13 @@ def parse_text(data: bytes) -> list[ParsedPage]:
     return pages
 
 
-def parse_document(data: bytes, filename: str, mime: str) -> list[ParsedPage]:
+def parse_document(
+    data: bytes, filename: str, mime: str, on_page: Any | None = None
+) -> list[ParsedPage]:
     """Dispatch document parsing by file extension or MIME type."""
     ext = Path(filename).suffix.lower()
     if ext == ".pdf" or mime == "application/pdf":
-        return parse_pdf(data)
+        return parse_pdf(data, on_page=on_page)
     if ext == ".docx" or "wordprocessingml" in mime:
         return parse_docx(data)
     if ext in {".xlsx", ".xls"} or "spreadsheetml" in mime:

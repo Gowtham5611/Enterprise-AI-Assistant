@@ -153,8 +153,10 @@ async def upsert_document_chunks(
     document_id: uuid.UUID,
     chunks: list[DocumentChunk],
     doc_hash: str = "",
+    batch_size: int = 64,
+    on_batch: Any | None = None,
 ) -> int:
-    """Embed and upsert document chunks into Qdrant (replacing any prior vectors for doc)."""
+    """Embed and upsert document chunks in batches of 64 into Qdrant."""
     if not chunks:
         return 0
 
@@ -165,43 +167,53 @@ async def upsert_document_chunks(
     # Delete existing vectors for idempotent re-indexing
     await delete_document_vectors(document_id)
 
-    texts = [c.search_text or c.text for c in chunks]
-    dense_vecs = provider.embed_documents(texts)
-    sparse_vecs = encode_sparse_bm25(texts)
+    total_batches = max(1, (len(chunks) + batch_size - 1) // batch_size)
+    total_points = 0
+    for batch_idx in range(total_batches):
+        batch_chunks = chunks[batch_idx * batch_size : (batch_idx + 1) * batch_size]
+        texts = [c.search_text or c.text for c in batch_chunks]
+        dense_vecs = provider.embed_documents(texts)
+        sparse_vecs = encode_sparse_bm25(texts)
 
-    points: list[PointStruct] = []
-    for chunk, dense, (sp_idx, sp_val) in zip(chunks, dense_vecs, sparse_vecs, strict=False):
-        point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{chunk.document_id}:{chunk.chunk_index}"))
-        points.append(
-            PointStruct(
-                id=point_id,
-                vector={
-                    "dense": dense,
-                    "sparse": SparseVector(indices=sp_idx, values=sp_val),
-                },
-                payload={
-                    "document_id": chunk.document_id,
-                    "filename": chunk.filename,
-                    "page": chunk.page,
-                    "section_title": chunk.section_title,
-                    "chunk_index": chunk.chunk_index,
-                    "text": chunk.text,
-                    "department": chunk.department,
-                    "visibility": chunk.visibility,
-                    "allowed_roles": chunk.allowed_roles,
-                    "owner_id": chunk.owner_id,
-                    "chunk_type": chunk.chunk_type,
-                    "is_placeholder": chunk.is_placeholder,
-                    "doc_version": chunk.doc_version,
-                    "doc_hash": doc_hash,
-                    "image_path": chunk.image_path,
-                    "bbox": chunk.bbox,
-                },
+        points: list[PointStruct] = []
+        for chunk, dense, (sp_idx, sp_val) in zip(
+            batch_chunks, dense_vecs, sparse_vecs, strict=False
+        ):
+            point_id = str(
+                uuid.uuid5(uuid.NAMESPACE_DNS, f"{chunk.document_id}:{chunk.chunk_index}")
             )
-        )
-
-    client.upsert(collection_name=collection, points=points, wait=True)
-    return len(points)
+            points.append(
+                PointStruct(
+                    id=point_id,
+                    vector={
+                        "dense": dense,
+                        "sparse": SparseVector(indices=sp_idx, values=sp_val),
+                    },
+                    payload={
+                        "document_id": chunk.document_id,
+                        "filename": chunk.filename,
+                        "page": chunk.page,
+                        "section_title": chunk.section_title,
+                        "chunk_index": chunk.chunk_index,
+                        "text": chunk.text,
+                        "department": chunk.department,
+                        "visibility": chunk.visibility,
+                        "allowed_roles": chunk.allowed_roles,
+                        "owner_id": chunk.owner_id,
+                        "chunk_type": chunk.chunk_type,
+                        "is_placeholder": chunk.is_placeholder,
+                        "doc_version": chunk.doc_version,
+                        "doc_hash": doc_hash,
+                        "image_path": chunk.image_path,
+                        "bbox": chunk.bbox,
+                    },
+                )
+            )
+        client.upsert(collection_name=collection, points=points, wait=True)
+        total_points += len(points)
+        if on_batch is not None:
+            on_batch(batch_idx + 1, total_batches)
+    return total_points
 
 
 async def delete_document_vectors(document_id: uuid.UUID) -> None:

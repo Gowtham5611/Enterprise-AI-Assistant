@@ -323,7 +323,27 @@ async def stream_rag_chat(
         LLM_LATENCY.observe(time.perf_counter() - llm_start)
         answer_text = "".join(full_answer_parts).strip()
 
-        # 6. Post-streaming faithfulness check (append warning; block only if confidence < 0.35)
+        # 6. Check accessible documents currently processing (truthfulness notice)
+        processing_warnings: list[str] = []
+        searchable_docs_count = 0
+        try:
+            from sqlalchemy import select as sa_select
+
+            from app.db.models import Document
+            from app.services.permissions import apply_document_access_filter
+
+            doc_stmt = apply_document_access_filter(sa_select(Document), user)
+            accessible_docs = (await db.execute(doc_stmt)).scalars().all()
+            searchable_docs_count = sum(1 for d in accessible_docs if d.status == "indexed")
+            for d in accessible_docs:
+                if d.status in ("queued", "parsing", "chunking", "embedding"):
+                    processing_warnings.append(
+                        f"{d.filename} is still indexing: {d.progress_percent}%"
+                    )
+        except Exception:
+            pass
+
+        # 6b. Post-streaming faithfulness check (append warning; block only if confidence < 0.35)
         faithful, faith_score, faith_reason = await check_faithfulness(
             answer_text, context_str, helper_llm
         )
@@ -337,11 +357,16 @@ async def stream_rag_chat(
                 answer_text += note
                 yield _sse_event("token", {"token": note})
 
+        if processing_warnings:
+            proc_note = "\n\n> ⏳ Processing notice: " + "; ".join(processing_warnings[:3])
+            answer_text += proc_note
+            yield _sse_event("token", {"token": proc_note})
+
         if pii_enabled:
             answer_text = mask_pii(answer_text)
 
         unanswered = "could not find this in the available documents" in answer_text.lower()
-        if faithful and not unanswered and sanitized_chunks:
+        if faithful and not unanswered and sanitized_chunks and not processing_warnings:
             await set_cached_answer(
                 redis_client,
                 user,
@@ -360,6 +385,8 @@ async def stream_rag_chat(
             "query_type": query_type,
             "rewritten_query": rewritten,
             "expanded_queries": expanded_queries,
+            "searchable_docs_count": searchable_docs_count,
+            "processing_warnings": processing_warnings,
             "timings": {
                 "classify_ms": classify_ms,
                 "retrieve_ms": retrieve_ms,

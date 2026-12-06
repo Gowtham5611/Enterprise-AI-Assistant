@@ -136,13 +136,33 @@ async def deep_health_check(
             "detail": str(exc),
         }
 
-    # 5. Celery worker
+    # 5. Ingestion worker (local DEV MODE queue or Celery)
     t0 = time.perf_counter()
-    if checks["redis"]["status"] != "ok":
+    from app.workers.local_worker import (
+        is_dev_mode,
+        is_local_worker_alive,
+        local_active_doc_id,
+        local_queue_length,
+    )
+
+    if is_dev_mode():
+        alive = is_local_worker_alive()
         checks["celery"] = {
-            "status": "degraded",
+            "status": "ok" if alive else "error",
+            "mode": "local",
+            "alive": alive,
+            "queue_length": local_queue_length(),
+            "active_document_id": local_active_doc_id(),
             "latency_ms": 0,
-            "detail": "Skipped (Redis unavailable)",
+        }
+    elif checks["redis"]["status"] != "ok":
+        checks["celery"] = {
+            "status": "error",
+            "mode": "celery",
+            "alive": False,
+            "queue_length": None,
+            "latency_ms": 0,
+            "detail": "Redis unavailable",
         }
     else:
         try:
@@ -152,14 +172,25 @@ async def deep_health_check(
                 asyncio.to_thread(celery_app.control.ping, timeout=0.5),
                 timeout=1.0,
             )
+            q_len = 0
+            try:
+                q_len = int(await redis_client.llen("celery"))
+            except Exception:
+                q_len = 0
             checks["celery"] = {
                 "status": "ok" if pong else "degraded",
-                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "mode": "celery",
+                "alive": bool(pong),
                 "workers": len(pong or []),
+                "queue_length": q_len,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
             }
         except Exception as exc:
             checks["celery"] = {
                 "status": "degraded",
+                "mode": "celery",
+                "alive": False,
+                "queue_length": None,
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
                 "detail": str(exc),
             }

@@ -34,6 +34,21 @@ async def _init() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Ensure new columns exist on pre-existing local_demo.db
+        from sqlalchemy import text
+
+        cols = {
+            row[1]
+            for row in (await conn.execute(text("PRAGMA table_info(documents)"))).fetchall()
+        }
+        if "stage" not in cols:
+            await conn.execute(text("ALTER TABLE documents ADD COLUMN stage VARCHAR(128)"))
+        if "progress_percent" not in cols:
+            await conn.execute(
+                text("ALTER TABLE documents ADD COLUMN progress_percent INTEGER NOT NULL DEFAULT 0")
+            )
+        if "content_hash" not in cols:
+            await conn.execute(text("ALTER TABLE documents ADD COLUMN content_hash VARCHAR(64)"))
 
     fake_r = fakeredis.aioredis.FakeRedis(decode_responses=True)
     set_redis_client(fake_r)

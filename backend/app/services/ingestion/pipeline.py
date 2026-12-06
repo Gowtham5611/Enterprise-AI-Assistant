@@ -1,5 +1,7 @@
 """Document ingestion pipeline: queued -> parsing -> chunking -> embedding -> indexed."""
 
+import asyncio
+import hashlib
 import time
 import uuid
 
@@ -45,11 +47,24 @@ async def ingest_document(document_id: str) -> None:
 
         try:
             doc.status = "parsing"
+            doc.stage = "parsing"
+            doc.progress_percent = 5
             doc.error = None
             await db.commit()
 
             raw_bytes = storage.download_bytes(doc.storage_key)
-            pages = parse_document(raw_bytes, doc.filename, doc.mime)
+            file_hash = hashlib.sha256(raw_bytes).hexdigest()
+            doc.content_hash = file_hash
+
+            def _on_page(done: int, total: int) -> None:
+                pct = 5 + int(30 * (done / max(1, total)))
+                doc.stage = f"parsing page {done}/{total}"
+                doc.progress_percent = min(35, pct)
+
+            pages = await asyncio.wait_for(
+                asyncio.to_thread(parse_document, raw_bytes, doc.filename, doc.mime, _on_page),
+                timeout=120.0,
+            )
             doc.page_count = len(pages)
             doc.extracted_pages = [
                 {
@@ -61,6 +76,8 @@ async def ingest_document(document_id: str) -> None:
             ]
 
             doc.status = "chunking"
+            doc.stage = "chunking"
+            doc.progress_percent = 45
             await db.commit()
 
             allowed_roles: list[str] = []
@@ -88,17 +105,34 @@ async def ingest_document(document_id: str) -> None:
             except Exception as exc:
                 logger.warning("card_llm_unavailable", document_id=document_id, error=str(exc))
 
-            card, card_chunks = await generate_document_card_chunks(
-                pages,
-                document_id=str(doc.id),
-                filename=doc.filename,
-                department=doc.department,
-                visibility=doc.visibility,
-                allowed_roles=allowed_roles,
-                owner_id=str(doc.owner_id),
-                start_chunk_index=len(chunks),
-                llm=llm_for_card,
-            )
+            try:
+                card, card_chunks = await asyncio.wait_for(
+                    generate_document_card_chunks(
+                        pages,
+                        document_id=str(doc.id),
+                        filename=doc.filename,
+                        department=doc.department,
+                        visibility=doc.visibility,
+                        allowed_roles=allowed_roles,
+                        owner_id=str(doc.owner_id),
+                        start_chunk_index=len(chunks),
+                        llm=llm_for_card,
+                    ),
+                    timeout=45.0,
+                )
+            except Exception as exc:
+                logger.warning("card_llm_timeout_fallback", document_id=document_id, error=str(exc))
+                card, card_chunks = await generate_document_card_chunks(
+                    pages,
+                    document_id=str(doc.id),
+                    filename=doc.filename,
+                    department=doc.department,
+                    visibility=doc.visibility,
+                    allowed_roles=allowed_roles,
+                    owner_id=str(doc.owner_id),
+                    start_chunk_index=len(chunks),
+                    llm=None,
+                )
             doc_version = await detect_document_version(db, doc, card)
             if doc_version:
                 for c in chunks + card_chunks:
@@ -111,38 +145,70 @@ async def ingest_document(document_id: str) -> None:
             if cfg.CONTEXTUAL_RETRIEVAL:
                 from app.services.ingestion.contextual import contextualize_chunks
 
-                helper_llm = None
-                try:
-                    from app.services.llm.provider import get_helper_llm_provider
-
-                    helper_llm = get_helper_llm_provider()
-                except Exception:
-                    pass
                 doc_title = card.get("title", {}).get("value", doc.filename)
                 if not doc_title or doc_title == "not stated":
                     doc_title = doc.filename
-                await contextualize_chunks(chunks, doc_title=doc_title, llm=helper_llm)
+                try:
+                    ctx_llm = None
+                    if len(chunks) <= 12:
+                        try:
+                            from app.services.llm.provider import get_helper_llm_provider
+
+                            ctx_llm = get_helper_llm_provider()
+                        except Exception:
+                            ctx_llm = None
+                    await asyncio.wait_for(
+                        contextualize_chunks(chunks, doc_title=doc_title, llm=ctx_llm),
+                        timeout=45.0,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "contextualize_fallback", document_id=document_id, error=str(exc)
+                    )
+                    await contextualize_chunks(chunks, doc_title=doc_title, llm=None)
 
             doc.status = "embedding"
+            doc.stage = "embedding"
+            doc.progress_percent = 65
             await db.commit()
 
-            # Index chunks in Qdrant if retrieval service is available
+            # Index chunks in Qdrant in batches of 64 with retry + backoff
             try:
-                import hashlib
-
-                from app.config import get_settings
                 from app.services.retrieval.vector_store import upsert_document_chunks
 
-                file_hash = hashlib.sha256(raw_bytes).hexdigest()
-                doc_sig = f"{file_hash}:{get_settings().EMBEDDING_MODEL}"
-                await upsert_document_chunks(db, doc.id, chunks, doc_hash=doc_sig)
+                doc_sig = f"{file_hash}:{cfg.EMBEDDING_MODEL}"
+
+                def _on_batch(done: int, total: int) -> None:
+                    doc.stage = f"embedding batch {done}/{total}"
+                    doc.progress_percent = min(95, 65 + int(30 * (done / max(1, total))))
+
+                last_err: Exception | None = None
+                for attempt in range(3):
+                    try:
+                        await asyncio.wait_for(
+                            upsert_document_chunks(
+                                db,
+                                doc.id,
+                                chunks,
+                                doc_hash=doc_sig,
+                                batch_size=64,
+                                on_batch=_on_batch,
+                            ),
+                            timeout=180.0,
+                        )
+                        last_err = None
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                        if attempt < 2:
+                            await asyncio.sleep(1.0 * (2**attempt))
+                if last_err is not None:
+                    raise last_err
 
                 if (
                     doc.filename.lower().endswith(".pdf")
-                    and not get_settings().ALLOW_LOCAL_FALLBACKS
+                    and not cfg.ALLOW_LOCAL_FALLBACKS
                 ):
-                    import asyncio
-
                     from app.services.ingestion.multimodal import extract_pdf_figure_chunks
 
                     async def _bg_figures() -> None:
@@ -156,6 +222,7 @@ async def ingest_document(document_id: str) -> None:
                                 allowed_roles=allowed_roles,
                                 owner_id=str(doc.owner_id),
                                 start_chunk_index=len(chunks),
+                                max_figures=cfg.MAX_FIGURES_PER_DOC,
                             )
                             if fig_chunks:
                                 await upsert_document_chunks(
@@ -169,6 +236,8 @@ async def ingest_document(document_id: str) -> None:
                 logger.info("vector_store_not_yet_wired", document_id=document_id)
 
             doc.status = "indexed"
+            doc.stage = "indexed"
+            doc.progress_percent = 100
             doc.error = None
             await db.commit()
 
@@ -215,6 +284,7 @@ async def ingest_document(document_id: str) -> None:
             )
         except Exception as exc:
             doc.status = "failed"
+            doc.stage = "failed"
             doc.error = str(exc)[:2000]
             await db.commit()
             logger.exception("document_ingestion_failed", document_id=document_id, error=str(exc))

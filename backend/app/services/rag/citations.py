@@ -66,6 +66,7 @@ def build_citations(chunks: list[RetrievedChunk], query: str = "") -> list[dict[
         citations.append(
             {
                 "document_id": chunk.document_id,
+                "doc_version": chunk.doc_version,
                 "filename": chunk.filename,
                 "page": chunk.page,
                 "section_title": chunk.section_title,

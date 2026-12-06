@@ -27,6 +27,9 @@ class DocumentOut(BaseModel):
     mime: str
     size: int
     status: str
+    stage: str | None = None
+    progress_percent: int = 0
+    content_hash: str | None = None
     visibility: VisibilityType
     department: str
     tags: list[str]

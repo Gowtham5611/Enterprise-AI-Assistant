@@ -91,19 +91,40 @@ def sanitize_filename(filename: str) -> str:
     return cleaned[:200]
 
 
-def _enqueue_ingestion(doc_id: uuid.UUID) -> None:
+def _ensure_worker_ready() -> None:
+    """Verify an ingestion worker (local DEV queue or Redis/Celery) is reachable before queueing."""
+    from app.workers.local_worker import is_dev_mode, is_local_worker_alive
+
     settings = get_settings()
-    if settings.ALLOW_LOCAL_FALLBACKS:
-        import asyncio
-
-        from app.services.ingestion.pipeline import ingest_document
-
-        asyncio.create_task(ingest_document(str(doc_id)))
+    if is_dev_mode() or settings.ALLOW_LOCAL_FALLBACKS:
+        if not is_local_worker_alive():
+            raise AppError(
+                "Ingestion worker is not running. Start the backend cleanly to enable uploads.",
+                code="WORKER_UNAVAILABLE",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return
     try:
-        process_document_task.delay(str(doc_id))
+        import redis as sync_redis
+
+        client = sync_redis.Redis.from_url(settings.REDIS_URL, socket_connect_timeout=1.5)
+        client.ping()
     except Exception as exc:
-        logger.warning("celery_enqueue_failed", document_id=str(doc_id), error=str(exc))
+        raise AppError(
+            f"Ingestion queue (Redis/Celery) is unreachable: {exc}",
+            code="WORKER_UNAVAILABLE",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        ) from exc
+
+
+def _enqueue_ingestion(doc_id: uuid.UUID) -> None:
+    from app.workers.local_worker import enqueue_local_ingestion, is_dev_mode
+
+    settings = get_settings()
+    if is_dev_mode() or settings.ALLOW_LOCAL_FALLBACKS:
+        enqueue_local_ingestion(str(doc_id))
+        return
+    process_document_task.delay(str(doc_id))
 
 
 async def _get_doc_or_404(db: AsyncSession, doc_id: uuid.UUID) -> Document:
@@ -143,6 +164,7 @@ async def upload_documents(
     target_dept = (department or current_user.department).strip()
 
     created_docs: list[Document] = []
+    docs_to_enqueue: list[Document] = []
     for upload in files:
         safe_name = sanitize_filename(upload.filename or "file.txt")
         ext = Path(safe_name).suffix.lower()
@@ -165,24 +187,65 @@ async def upload_documents(
 
         validate_file_magic_and_safety(data, ext, safe_name)
 
+        import hashlib
+
+        content_hash = hashlib.sha256(data).hexdigest()
+        existing_dup = (
+            await db.execute(
+                select(Document)
+                .where(
+                    Document.content_hash == content_hash,
+                    Document.status == "indexed",
+                )
+                .order_by(Document.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_dup is None:
+            _ensure_worker_ready()
+
         doc_id = uuid.uuid4()
         storage_key = f"{current_user.id}/{doc_id}/{safe_name}"
         mime = upload.content_type or "application/octet-stream"
         storage.upload_bytes(storage_key, data, mime)
 
-        doc = Document(
-            id=doc_id,
-            owner_id=current_user.id,
-            filename=safe_name,
-            mime=mime,
-            size=len(data),
-            status="queued",
-            visibility=visibility,
-            department=target_dept,
-            tags=tag_list,
-            folder=folder.strip() or "/",
-            storage_key=storage_key,
-        )
+        if existing_dup is not None:
+            doc = Document(
+                id=doc_id,
+                owner_id=current_user.id,
+                filename=safe_name,
+                mime=mime,
+                size=len(data),
+                status="indexed",
+                stage=f"indexed (duplicate of {existing_dup.filename})",
+                progress_percent=100,
+                content_hash=content_hash,
+                page_count=existing_dup.page_count,
+                extracted_pages=existing_dup.extracted_pages,
+                visibility=visibility,
+                department=target_dept,
+                tags=tag_list,
+                folder=folder.strip() or "/",
+                storage_key=storage_key,
+            )
+        else:
+            doc = Document(
+                id=doc_id,
+                owner_id=current_user.id,
+                filename=safe_name,
+                mime=mime,
+                size=len(data),
+                status="queued",
+                stage="queued",
+                progress_percent=0,
+                content_hash=content_hash,
+                visibility=visibility,
+                department=target_dept,
+                tags=tag_list,
+                folder=folder.strip() or "/",
+                storage_key=storage_key,
+            )
+            docs_to_enqueue.append(doc)
         db.add(doc)
         await db.flush()
 
@@ -196,15 +259,31 @@ async def upload_documents(
                 action="document.upload",
                 resource_type="document",
                 resource_id=str(doc.id),
-                details={"filename": safe_name, "visibility": visibility, "size": len(data)},
+                details={
+                    "filename": safe_name,
+                    "visibility": visibility,
+                    "size": len(data),
+                    "duplicate_of": str(existing_dup.id) if existing_dup else None,
+                },
                 ip_address=get_client_ip(request),
             )
         )
         created_docs.append(doc)
 
     await db.commit()
-    for doc in created_docs:
-        _enqueue_ingestion(doc.id)
+    for doc in docs_to_enqueue:
+        try:
+            _enqueue_ingestion(doc.id)
+        except Exception as exc:
+            doc.status = "failed"
+            doc.stage = "failed"
+            doc.error = f"Failed to enqueue ingestion: {exc}"
+            await db.commit()
+            raise AppError(
+                doc.error,
+                code="WORKER_UNAVAILABLE",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from exc
 
     # Reload with access_entries
     reloaded: list[DocumentOut] = []
@@ -358,10 +437,24 @@ async def reprocess_document(
     if current_user.role != "admin" and doc.owner_id != current_user.id:
         raise ForbiddenError("Only the document owner or an admin can reprocess this document")
 
+    _ensure_worker_ready()
     doc.status = "queued"
+    doc.stage = "queued"
+    doc.progress_percent = 0
     doc.error = None
     await db.commit()
-    _enqueue_ingestion(doc.id)
+    try:
+        _enqueue_ingestion(doc.id)
+    except Exception as exc:
+        doc.status = "failed"
+        doc.stage = "failed"
+        doc.error = f"Failed to enqueue ingestion: {exc}"
+        await db.commit()
+        raise AppError(
+            doc.error,
+            code="WORKER_UNAVAILABLE",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        ) from exc
     return DocumentOut.model_validate(await _get_doc_or_404(db, doc_id))
 
 

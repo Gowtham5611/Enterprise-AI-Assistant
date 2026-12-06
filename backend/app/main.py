@@ -59,7 +59,20 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("startup_models_warmed")
         except Exception as exc:
             logger.warning("startup_model_warmup_failed", error=str(exc))
+
+    from app.workers.local_worker import (
+        is_dev_mode,
+        recover_stuck_documents,
+        start_local_worker,
+        stop_local_worker,
+    )
+
+    if is_dev_mode():
+        await start_local_worker()
+    else:
+        await recover_stuck_documents(max_age_minutes=10, include_recent=False)
     yield
+    await stop_local_worker()
     logger.info("app_stopping")
 
 

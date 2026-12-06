@@ -19,6 +19,9 @@ export interface DocumentItem {
   mime: string;
   size: number;
   status: string;
+  stage?: string | null;
+  progress_percent?: number;
+  content_hash?: string | null;
   visibility: "private" | "department" | "company" | "custom_roles";
   department: string;
   tags: string[];
@@ -100,7 +103,34 @@ export function DocumentsTable({
                 )}
               </td>
               <td className="px-4 py-3">
-                <Badge variant={statusVariant(doc.status)}>{doc.status}</Badge>
+                <div className="flex flex-col gap-1 min-w-[140px]">
+                  <div className="flex items-center gap-2">
+                    <Badge variant={statusVariant(doc.status)}>{doc.status}</Badge>
+                    {doc.status === "failed" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-xs"
+                        onClick={() => onReprocess(doc.id)}
+                      >
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                  {["queued", "parsing", "chunking", "embedding"].includes(doc.status) && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full bg-primary transition-all duration-300"
+                          style={{ width: `${Math.max(5, doc.progress_percent ?? 0)}%` }}
+                        />
+                      </div>
+                      <span className="text-[11px] text-muted-foreground">
+                        {doc.stage || doc.status} ({doc.progress_percent ?? 0}%)
+                      </span>
+                    </div>
+                  )}
+                </div>
               </td>
               <td className="px-4 py-3">
                 <Badge variant="outline">

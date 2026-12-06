@@ -355,6 +355,28 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
     retry: false,
   });
 
+  const docsStatusQuery = useQuery({
+    queryKey: ["chat-docs-status"],
+    queryFn: () =>
+      apiFetch<{
+        items: Array<{
+          id: string;
+          filename: string;
+          status: string;
+          progress_percent?: number;
+        }>;
+      }>("/documents?page_size=50"),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      return items.some((d) =>
+        ["queued", "parsing", "chunking", "embedding"].includes(d.status)
+      )
+        ? 4000
+        : false;
+    },
+    retry: false,
+  });
+
   const citationDocQuery = useQuery({
     queryKey: ["citation-doc", activeCitation?.document_id],
     enabled: Boolean(activeCitation?.document_id),
@@ -649,6 +671,23 @@ export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-4">
+              {(() => {
+                const items = docsStatusQuery.data?.items ?? [];
+                const pending = items.filter((d) =>
+                  ["queued", "parsing", "chunking", "embedding"].includes(d.status)
+                );
+                const indexedCount = items.filter((d) => d.status === "indexed").length;
+                if (pending.length === 0) return null;
+                return (
+                  <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                    <strong>{indexedCount} searchable doc(s).</strong> Still indexing:{" "}
+                    {pending
+                      .slice(0, 3)
+                      .map((d) => `${d.filename} (${d.progress_percent ?? 0}%)`)
+                      .join(", ")}
+                  </div>
+                );
+              })()}
               {(llmError || healthQuery.data?.checks?.llm?.status === "error") && (
                 <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                   <strong>LLM unavailable:</strong>{" "}

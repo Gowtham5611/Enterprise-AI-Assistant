@@ -61,6 +61,9 @@ class Document(Base):
     mime: Mapped[str] = mapped_column(String(255), nullable=False)
     size: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
+    stage: Mapped[str | None] = mapped_column(String(128), nullable=True, default="queued")
+    progress_percent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     visibility: Mapped[str] = mapped_column(
         String(32), nullable=False, default="private", index=True
     )
