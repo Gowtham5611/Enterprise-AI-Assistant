@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -24,6 +27,12 @@ jobs:
           cd backend
           ruff check app tests training ../scripts
       - name: Pytest with coverage
+        env:
+          ALLOW_LOCAL_FALLBACKS: "true"
+          LLM_PROVIDER: mock
+          EMBEDDING_PROVIDER: local
+          QDRANT_URL: memory://
+          MINIO_ENDPOINT: local
         run: |
           cd backend
           pytest -v --cov=app/services --cov-report=term-missing
