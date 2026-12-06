@@ -279,12 +279,49 @@ export default function ResearchPage() {
                           <Download className="mr-1.5 h-3.5 w-3.5" />
                           PDF
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const blob = new Blob([result.markdown || ""], {
+                              type: "text/markdown;charset=utf-8",
+                            });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = "research-report.md";
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                        >
+                          <Download className="mr-1.5 h-3.5 w-3.5" />
+                          Markdown
+                        </Button>
                       </div>
                     )}
                   </CardHeader>
                   <CardContent>
                     <div className="prose prose-sm dark:prose-invert max-w-none">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          table: ({ children }) => (
+                            <div className="my-2 overflow-x-auto">
+                              <table className="w-full border-collapse border border-border text-xs">
+                                {children}
+                              </table>
+                            </div>
+                          ),
+                          th: ({ children }) => (
+                            <th className="border border-border bg-muted/60 px-2.5 py-1.5 text-left font-semibold">
+                              {children}
+                            </th>
+                          ),
+                          td: ({ children }) => (
+                            <td className="border border-border px-2.5 py-1.5">{children}</td>
+                          ),
+                        }}
+                      >
                         {result.markdown || ""}
                       </ReactMarkdown>
                     </div>
