@@ -1,6 +1,8 @@
 # Environment
 .env
-.env.local
+.env.*
+!.env.example
+*.log
 
 # Python
 __pycache__/
@@ -26,6 +28,16 @@ backend/training/data/*.jsonl
 backend/training/models/
 backend/.local_storage/
 backend/.qdrant_data/
+uploads/
+models/
+backend/models/
+data/
+qdrant_storage/
+minio_data/
+*.pt
+*.safetensors
 .coverage*
 *.db
+*.sqlite
 *.sqlite3
+local_demo.db
