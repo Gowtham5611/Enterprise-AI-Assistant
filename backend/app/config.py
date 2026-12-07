@@ -27,8 +27,18 @@ class Settings(BaseSettings):
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # Deployment & Backend Feature Switches
+    DEPLOY_MODE: Literal["local", "aws"] = "local"
+    STORAGE_BACKEND: Literal["local", "s3"] = "local"
+    QUEUE_BACKEND: Literal["celery", "sqs"] = "celery"
+    CACHE_BACKEND: Literal["redis", "dynamodb"] = "redis"
+    SECRETS_BACKEND: Literal["env", "ssm"] = "env"
+    # Optional document OCR backend keeps default local extraction path
+    OCR_BACKEND: Literal["local"] = "local"
+
     # Qdrant
     QDRANT_URL: str = "http://localhost:6333"
+    QDRANT_API_KEY: str = ""
     QDRANT_COLLECTION: str = "enterprise_chunks"
 
     # MinIO
@@ -51,7 +61,8 @@ class Settings(BaseSettings):
     MONTHLY_TOKEN_LIMIT_PER_USER: int = 1_000_000
 
     # LLM
-    LLM_PROVIDER: Literal["ollama", "gemini", "openai", "mock"] = "ollama"
+    LLM_PROVIDER: Literal["ollama", "gemini", "openai", "mock", "groq"] = "ollama"
+    LLM_BACKEND: Literal["ollama", "gemini", "openai", "mock", "groq"] | None = None
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2:3b"
     GEMINI_API_KEY: str = ""
@@ -59,9 +70,12 @@ class Settings(BaseSettings):
     GEMINI_HELPER_MODEL: str = "gemini-3.5-flash-lite"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
 
     # Embeddings & Reranker
     EMBEDDING_PROVIDER: Literal["local", "openai", "gemini"] = "local"
+    EMBEDDING_BACKEND: Literal["local", "openai", "gemini"] | None = None
     EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
     RERANKER_MODEL: str = "BAAI/bge-reranker-base"
 
@@ -85,15 +99,64 @@ class Settings(BaseSettings):
     LANGFUSE_SECRET_KEY: str = ""
     LANGFUSE_HOST: str = "https://cloud.langfuse.com"
 
-    # Sandbox
+    # Sandbox & Upload Limits
     SANDBOX_TIMEOUT_SECONDS: int = 5
     UPLOAD_MAX_SIZE_MB: int = 50
+    CLOUD_UPLOAD_MAX_SIZE_MB: int = 10
+    MAX_DOCS_PER_USER_CLOUD: int = 50
+
+    # AWS Serverless Resources (used when DEPLOY_MODE=aws or LocalStack)
+    AWS_REGION: str = "ap-south-1"
+    AWS_ENDPOINT_URL: str = ""
+    S3_BUCKET: str = ""
+    PRESIGNED_URL_TTL_SECONDS: int = 300
+    SQS_QUEUE_URL: str = ""
+    SQS_REPORT_QUEUE_URL: str = ""
+    SQS_WAIT_SECONDS: int = 20
+    DYNAMODB_JOBS_TABLE: str = "enterprise-rag-jobs"
+    DYNAMODB_CACHE_TABLE: str = "enterprise-rag-cache"
+    DYNAMODB_RATELIMIT_TABLE: str = "enterprise-rag-ratelimit"
+    SSM_PREFIX: str = "/enterprise-rag/prod"
+
+    @property
+    def is_aws_mode(self) -> bool:
+        """Return True when deployed in serverless AWS mode."""
+        return self.DEPLOY_MODE == "aws"
+
+    @property
+    def active_storage_backend(self) -> str:
+        return "s3" if (self.STORAGE_BACKEND == "s3" or self.is_aws_mode) else "local"
+
+    @property
+    def active_queue_backend(self) -> str:
+        return "sqs" if (self.QUEUE_BACKEND == "sqs" or self.is_aws_mode) else "celery"
+
+    @property
+    def active_cache_backend(self) -> str:
+        return "dynamodb" if (self.CACHE_BACKEND == "dynamodb" or self.is_aws_mode) else "redis"
+
+    @property
+    def active_secrets_backend(self) -> str:
+        return "ssm" if (self.SECRETS_BACKEND == "ssm" or self.is_aws_mode) else "env"
+
+    @property
+    def active_llm_backend(self) -> str:
+        return self.LLM_BACKEND or self.LLM_PROVIDER
+
+    @property
+    def active_embedding_backend(self) -> str:
+        return self.EMBEDDING_BACKEND or self.EMBEDDING_PROVIDER
 
 
 @lru_cache
 def get_settings() -> Settings:
-    """Return cached settings instance."""
-    return Settings()
+    """Return cached settings instance (loading SSM parameters if SECRETS_BACKEND=ssm)."""
+    cfg = Settings()
+    if cfg.SECRETS_BACKEND == "ssm" or cfg.DEPLOY_MODE == "aws":
+        from app.core.secrets import load_secrets_into_settings
+
+        load_secrets_into_settings(cfg)
+    return cfg
 
 
 def validate_runtime_settings(settings: Settings | None = None) -> None:
@@ -109,7 +172,7 @@ def validate_runtime_settings(settings: Settings | None = None) -> None:
             raise RuntimeError(
                 "Invalid JWT_SECRET_KEY for production: must be >= 32 chars and non-default."
             )
-        if cfg.MINIO_SECRET_KEY == "minioadmin":
+        if cfg.active_storage_backend == "local" and cfg.MINIO_SECRET_KEY == "minioadmin":
             raise RuntimeError(
                 "Invalid MINIO_SECRET_KEY for production: cannot use default 'minioadmin'."
             )

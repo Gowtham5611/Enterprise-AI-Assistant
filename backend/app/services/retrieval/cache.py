@@ -1,4 +1,4 @@
-"""Redis semantic cache scoped per user permission set."""
+"""Permission-scoped semantic cache using Redis locally or DynamoDB in AWS mode."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 from app.config import get_settings
 from app.core.logging import get_logger
 from app.db.models import User
+from app.services.cache_backend import get_cache_backend
 from app.services.permissions import get_permission_scope_key
 
 logger = get_logger(__name__)
@@ -31,21 +32,23 @@ def _normalize_query(q: str) -> str:
 
 
 async def _get_cache_version(redis_client: Any) -> str:
-    if redis_client is None:
+    backend = get_cache_backend(redis_client, purpose="cache")
+    if backend is None:
         return "0"
     try:
-        v = await redis_client.get("semcache:version")
-        return str(v.decode() if isinstance(v, bytes) else (v or "0"))
+        val = await backend.get("semcache:version")
+        return val or "0"
     except Exception:
         return "0"
 
 
 async def invalidate_semantic_cache(redis_client: Any) -> None:
     """Bump the global semantic cache version so permission/doc changes take effect immediately."""
-    if redis_client is None:
+    backend = get_cache_backend(redis_client, purpose="cache")
+    if backend is None:
         return
     try:
-        await redis_client.incr("semcache:version")
+        await backend.incr("semcache:version")
     except Exception as exc:
         logger.warning("semantic_cache_invalidate_error", error=str(exc))
 
@@ -57,8 +60,9 @@ async def get_cached_answer(
     query_embedding: list[float],
     detail_mode: str = "concise",
 ) -> dict[str, Any] | None:
-    """Check exact-match and >0.95 semantic similarity cache scoped by permissions and mode."""
-    if redis_client is None:
+    """Check exact and semantic similarity cache scoped by permissions and mode."""
+    backend = get_cache_backend(redis_client, purpose="cache")
+    if backend is None:
         return None
 
     settings = get_settings()
@@ -68,12 +72,12 @@ async def get_cached_answer(
     exact_key = f"semcache:exact:{scope}:{hashlib.sha256(norm_q.encode()).hexdigest()}"
 
     try:
-        raw = await redis_client.get(exact_key)
+        raw = await backend.get(exact_key)
         if raw:
             return json.loads(raw)
 
         vec_list_key = f"semcache:vecs:{scope}"
-        entries = await redis_client.lrange(vec_list_key, 0, 49)
+        entries = await backend.lrange(vec_list_key, 0, 49)
         for item_raw in entries:
             item = json.loads(item_raw)
             sim = _cosine(query_embedding, item.get("embedding", []))
@@ -92,8 +96,9 @@ async def set_cached_answer(
     payload: dict[str, Any],
     detail_mode: str = "concise",
 ) -> None:
-    """Store an answer + citations in the permission-scoped Redis cache."""
-    if redis_client is None:
+    """Store an answer + citations in the permission-scoped cache."""
+    backend = get_cache_backend(redis_client, purpose="cache")
+    if backend is None:
         return
 
     settings = get_settings()
@@ -105,10 +110,8 @@ async def set_cached_answer(
     vec_list_key = f"semcache:vecs:{scope}"
 
     try:
-        await redis_client.setex(exact_key, ttl, json.dumps(payload))
+        await backend.set(exact_key, json.dumps(payload), ttl)
         entry = json.dumps({"embedding": query_embedding, "payload": payload})
-        await redis_client.lpush(vec_list_key, entry)
-        await redis_client.ltrim(vec_list_key, 0, 49)
-        await redis_client.expire(vec_list_key, ttl)
+        await backend.lpush_trim(vec_list_key, entry, 50, ttl)
     except Exception as exc:
         logger.warning("semantic_cache_write_error", error=str(exc))

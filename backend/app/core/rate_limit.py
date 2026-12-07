@@ -1,4 +1,4 @@
-"""Redis-backed per-user and per-IP rate limiting."""
+"""Fixed-window per-user and per-IP rate limiting backed by Redis or DynamoDB."""
 
 import time
 from typing import Any
@@ -8,6 +8,7 @@ from fastapi import Request
 from app.config import get_settings
 from app.core.errors import RateLimitError
 from app.core.logging import get_logger
+from app.services.cache_backend import get_cache_backend
 
 logger = get_logger(__name__)
 
@@ -18,19 +19,18 @@ async def check_rate_limit(
     limit: int | None = None,
     window_seconds: int = 60,
 ) -> None:
-    """Enforce a fixed-window rate limit using Redis."""
-    if redis_client is None:
+    """Enforce a fixed-window rate limit using Redis locally or DynamoDB in AWS mode."""
+    backend = get_cache_backend(redis_client, purpose="ratelimit")
+    if backend is None:
         return
 
     settings = get_settings()
     max_requests = limit or settings.RATE_LIMIT_PER_MINUTE
     bucket = int(time.time() // window_seconds)
-    redis_key = f"ratelimit:{key}:{bucket}"
+    limit_key = f"ratelimit:{key}:{bucket}"
 
     try:
-        current = await redis_client.incr(redis_key)
-        if current == 1:
-            await redis_client.expire(redis_key, window_seconds)
+        current = await backend.incr(limit_key, ttl_seconds=window_seconds)
         if current > max_requests:
             raise RateLimitError(
                 f"Rate limit of {max_requests} requests per {window_seconds}s exceeded"
@@ -38,7 +38,7 @@ async def check_rate_limit(
     except RateLimitError:
         raise
     except Exception as exc:
-        logger.warning("rate_limit_redis_error", error=str(exc))
+        logger.warning("rate_limit_backend_error", error=str(exc))
 
 
 def get_client_ip(request: Request) -> str:
