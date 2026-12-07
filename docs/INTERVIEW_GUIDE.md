@@ -43,7 +43,7 @@
 30. **Why Nginx in `docker-compose.prod.yml`?** Single port-80 entry point, security headers, 60 MB upload limit, and `proxy_buffering off` + 300s read timeout for SSE streams.
 31. **What are the trade-offs of `CrossEncoder` reranking on CPU?** Adds ~150–400 ms per query on CPU; acceptable for enterprise Q&A, and cached via Redis semantic cache for repeated queries.
 32. **What happens if Ollama is still pulling the model on first boot?** `infra/ollama-entrypoint.sh` pulls `llama3.2:3b`, `/api/v1/health/deep` reports `llm.status = "pulling"`, and `OllamaStatusBanner` alerts the user in the UI.
-33. **How do you test the agent graph deterministically without a paid LLM?** `MockLLMProvider` (`LLM_PROVIDER=mock`) exercises the full LangGraph `StateGraph`, `sandbox.py`, and `exporter.py` in CI.
+33. **How do you test the agent graph deterministically without an external LLM API?** `MockLLMProvider` (`LLM_PROVIDER=mock`) exercises the full LangGraph `StateGraph`, `sandbox.py`, and `exporter.py` in CI.
 34. **What database indexes did you add for scale?** Composite indexes on `usage_logs(user_id, created_at)` and `documents(visibility, department)` via Alembic migration `0002_add_hot_indexes`.
 35. **How would you scale this to 1M+ documents?** Move Qdrant to distributed shards with quantized HNSW (`int8`), scale Celery workers horizontally, and offload embedding/reranking to Triton/vLLM GPU pods.
 36. **Follow-up Trap: "Doesn't `0.95` semantic cache threshold risk false hits on negated questions?"** Yes—e.g. *"Is remote work allowed?"* vs *"Is remote work NOT allowed?"* have high cosine similarity. In production, pair semantic cache with an NLI contradiction check or lower-risk exact/normalized cache.

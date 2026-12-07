@@ -1,28 +1,226 @@
-# Deployment Guide
+# Deployment Runbook (Windows PowerShell + AWS Serverless)
 
-## 1. Single VM Deployment (Docker Compose + Nginx + HTTPS)
+This runbook walks through deploying **Enterprise AI Knowledge & Research Assistant** to AWS using **CloudFront**, **S3**, **Lambda** (`arm64`), **SQS**, **DynamoDB**, and **SSM Parameter Store**, paired with **Neon** (Postgres), **Qdrant Cloud** (vector search), **Google Gemini** / **Groq** (LLMs), and **Langfuse** (observability).
 
-1. Provision a Linux VM (Ubuntu 24.04, >= 8 GB RAM for local Ollama, or 4 GB RAM if using `LLM_PROVIDER=gemini`).
-2. Clone the repository and configure production secrets:
-   ```bash
-   cp .env.example .env
-   # Edit .env:
-   # ENVIRONMENT=production
-   # JWT_SECRET_KEY=<64-char random hex>
-   # POSTGRES_PASSWORD=<strong password>
-   # MINIO_ACCESS_KEY=<strong key>
-   # MINIO_SECRET_KEY=<strong secret>
-   # CORS_ORIGINS=["https://your-domain.com"]
+---
+
+## Step 1: Create External Accounts & API Keys
+
+Create accounts and collect credentials for:
+
+1. **AWS** (`ap-south-1` default region).
+2. **Neon** — create a project & database; copy the PostgreSQL connection string (`postgresql://...?sslmode=require`).
+3. **Qdrant Cloud** — create a cluster; copy the cluster URL (`https://...:6333`) and API key.
+4. **Google Gemini** (AI Studio) and/or **Groq** — generate API keys.
+5. **Langfuse** (optional) — copy `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
+6. **GitHub** — fork or own this repository so GitHub Actions OIDC can deploy.
+
+Keep these secrets in a password manager or local `.private/` note (never commit them).
+
+---
+
+## Step 2: Secure AWS Root Account, MFA, Billing Alarm & Local CLI
+
+1. Enable **MFA** on your AWS root account.
+2. Create an IAM admin user (or SSO profile) for bootstrap operations.
+3. Enable billing alerts in **AWS Billing and Cost Management -> Billing preferences -> Receive Billing Alerts**.
+4. Configure AWS CLI on Windows PowerShell:
+   ```powershell
+   aws --version
+   aws configure
+   # Region: ap-south-1
+   # Output: json
+   aws sts get-caller-identity
    ```
-3. Start the production stack (Nginx on port 80, no dev mounts, resource limits, SSE buffering off):
-   ```bash
-   docker compose -f docker-compose.prod.yml up --build -d
-   ```
-4. Terminate TLS with **Caddy** or **Certbot** in front of port 80 (e.g., Caddyfile: `your-domain.com { reverse_proxy localhost:80 }`).
+   **Expected output**: JSON showing your `Account` ID and `Arn`.
 
-## 2. Lightweight Demo on Render or Railway
-- **Backend + Worker**: Deploy `backend/Dockerfile` as two services (Web Service `uvicorn app.main:app` + Background Worker `celery -A app.workers.celery_app worker`), using managed Postgres + Redis + Qdrant Cloud + S3/R2, and `LLM_PROVIDER=gemini`.
-- **Frontend**: Deploy `frontend/Dockerfile` with `NEXT_PUBLIC_API_URL=https://your-backend.onrender.com/api/v1`.
+---
 
-## 3. Future Kubernetes Path
-- Package `backend`, `worker`, `frontend`, and `nginx` as Helm charts with HPA on `worker` driven by Redis queue length, StatefulSets for Postgres/Qdrant/MinIO (or managed cloud equivalents), and ExternalSecrets for JWT/API keys.
+## Step 3: Bootstrap Terraform Remote State & GitHub OIDC (`infra/bootstrap`)
+
+Run the one-time bootstrap stack from Windows PowerShell to provision the S3 state bucket and the GitHub Actions OIDC IAM role:
+
+```powershell
+cd infra\bootstrap
+terraform init
+terraform apply -var="github_repo=Gowtham5611/Enterprise-AI-Assistant" -var="aws_region=ap-south-1"
+```
+
+Review the prompt carefully, then type `yes`. Print the outputs:
+
+```powershell
+terraform output
+```
+
+**Expected outputs**:
+- `tfstate_bucket_name` (e.g., `enterprise-rag-tfstate-123456789012-ap-south-1`)
+- `github_deploy_role_arn` (e.g., `arn:aws:iam::123456789012:role/enterprise-rag-github-deploy`)
+
+---
+
+## Step 4: Configure GitHub Repository Variables & Environment
+
+In GitHub (**Settings -> Secrets and variables -> Actions -> Variables**):
+
+| Variable | Value |
+|---|---|
+| `AWS_DEPLOY_ROLE_ARN` | Value from `terraform output github_deploy_role_arn` |
+| `TF_STATE_BUCKET` | Value from `terraform output tfstate_bucket_name` |
+| `AWS_REGION` | `ap-south-1` |
+| `ALERT_EMAIL` | Your email address for CloudWatch / budget SNS notifications |
+
+Then create the deployment protection environment:
+1. Go to **Settings -> Environments -> New environment**.
+2. Name it **`production`**.
+3. Optionally enable **Required reviewers** so every deploy pauses for manual approval.
+
+---
+
+## Step 5: Store Runtime Secrets in AWS SSM Parameter Store
+
+Populate the `SecureString` parameters under `/enterprise-rag/prod/*` before deploying (never commit these values to git). Replace placeholder strings with your real keys:
+
+```powershell
+$JWT = [Convert]::ToBase64String((1..48 | ForEach-Object { Get-Random -Maximum 256 }))
+
+aws ssm put-parameter --name "/enterprise-rag/prod/database_url"     --type "SecureString" --overwrite --region ap-south-1 --value "postgresql://user:pass@ep-xxx.aws.neon.tech/neondb?sslmode=require"
+aws ssm put-parameter --name "/enterprise-rag/prod/jwt_secret_key"   --type "SecureString" --overwrite --region ap-south-1 --value $JWT
+aws ssm put-parameter --name "/enterprise-rag/prod/gemini_api_key"   --type "SecureString" --overwrite --region ap-south-1 --value "YOUR_GEMINI_KEY"
+aws ssm put-parameter --name "/enterprise-rag/prod/groq_api_key"     --type "SecureString" --overwrite --region ap-south-1 --value "YOUR_GROQ_KEY"
+aws ssm put-parameter --name "/enterprise-rag/prod/qdrant_url"       --type "SecureString" --overwrite --region ap-south-1 --value "https://your-cluster.cloud.qdrant.io:6333"
+aws ssm put-parameter --name "/enterprise-rag/prod/qdrant_api_key"   --type "SecureString" --overwrite --region ap-south-1 --value "YOUR_QDRANT_API_KEY"
+aws ssm put-parameter --name "/enterprise-rag/prod/langfuse_public_key" --type "SecureString" --overwrite --region ap-south-1 --value "pk-lf-..."
+aws ssm put-parameter --name "/enterprise-rag/prod/langfuse_secret_key" --type "SecureString" --overwrite --region ap-south-1 --value "sk-lf-..."
+```
+
+Confirm all parameters exist (without printing secrets):
+
+```powershell
+aws ssm get-parameters-by-path --path "/enterprise-rag/prod" --region ap-south-1 --query "Parameters[].Name"
+```
+
+---
+
+## Step 6: Run Neon Database Migrations
+
+From the repository root in Windows PowerShell:
+
+```powershell
+.\scripts\migrate.ps1
+```
+
+**Expected output**: `Alembic migrations applied cleanly.`
+
+---
+
+## Step 7: Initialize Qdrant Collection & Payload Indexes
+
+Set your target Qdrant URL and API key temporarily in the shell session and create the `enterprise_chunks` collection (`384`-dim dense vectors + sparse BM25 vectors + permission keyword indexes):
+
+```powershell
+$env:DEPLOY_MODE = "aws"
+$env:SECRETS_BACKEND = "ssm"
+.\backend\.venv\Scripts\python.exe .\scripts\init_qdrant.py
+```
+
+**Expected output**: `Qdrant collection ready: enterprise_chunks (dim=384)`
+
+---
+
+## Step 8: Seed Initial Administrator Account
+
+```powershell
+$env:ADMIN_EMAIL = "admin@yourcompany.com"
+$env:ADMIN_NAME = "Platform Admin"
+$env:ADMIN_PASSWORD = "Choose-A-Strong-Password-123"
+.\backend\.venv\Scripts\python.exe .\scripts\seed_admin.py
+Remove-Item Env:ADMIN_PASSWORD
+```
+
+**Expected output**: `Created admin account: admin@yourcompany.com`
+
+---
+
+## Step 9: Trigger Deployment Workflow (GitHub Actions)
+
+1. Push to `main`, or open **Actions -> Deploy -> Run workflow** in GitHub (or push a release tag such as `v1.0.0`).
+2. Wait for the `build-and-deploy` job to:
+   - Build the `arm64` Lambda zip packages (`api`, `ingest_trigger`, `ingest_worker`, `report_worker`),
+   - Export the Next.js static site (`NEXT_OUTPUT=export NEXT_PUBLIC_API_URL=/api/v1`),
+   - Run `scripts/resource_policy_check.py` against `plan.out`,
+   - Apply `infra/terraform`,
+   - Sync `frontend/out/` to `s3://<bucket>/site/` with immutable cache headers for `_next/static/*` and `no-cache` for HTML,
+   - Invalidate the CloudFront distribution cache, and
+   - Run `scripts/smoke_test.py` against the live CloudFront HTTPS URL.
+
+Check the **Deploy** workflow job summary for the live CloudFront URL (`https://<distribution>.cloudfront.net`).
+
+> Confirm the SNS subscription email sent to `ALERT_EMAIL` so CloudWatch alarms and budget notifications reach your inbox.
+
+---
+
+## Step 10: Run End-to-End Live Smoke Test
+
+Run manually from Windows PowerShell against your deployed CloudFront URL:
+
+```powershell
+python .\scripts\smoke_test.py --base-url "https://<distribution>.cloudfront.net"
+```
+
+**Expected output**:
+```text
+PASS: /health -> {'status': 'ok', ...}
+PASS: /ready -> {'ready': True, 'database': 'ok', ...}
+PASS: authenticated against /api/v1/auth
+PASS: uploaded + confirmed via S3 pre-signed URL (doc_id=...)
+PASS: document ... indexed (status=indexed)
+PASS: /api/v1/chat streamed answer with citations payload
+PASS: cleaned up smoke document ...
+```
+
+---
+
+## Step 11: Updating & Rolling Back
+
+- **Application or infra updates**: Merge to `main` (or tag `vX.Y.Z`) and run **Actions -> Deploy**.
+- **Rollback**: Re-run the **Deploy** workflow from the previous release tag (`git checkout vX.Y.Z` / workflow dispatch on tag) and confirm the S3 state lock released cleanly.
+- **Database schema changes**: Run `.\scripts\migrate.ps1` before rolling out application code that depends on new columns.
+
+---
+
+## Step 12: Teardown (`terraform destroy`)
+
+To tear down the AWS environment cleanly:
+
+```powershell
+# 1. Remove uploaded objects and static assets from the application S3 bucket
+aws s3 rm "s3://<app-bucket-name>" --recursive --region ap-south-1
+
+# 2. Destroy application stack
+cd infra\terraform
+terraform init -backend-config="bucket=<tfstate-bucket>" -backend-config="key=enterprise-rag/prod/terraform.tfstate" -backend-config="region=ap-south-1"
+terraform destroy -var="alert_email=you@example.com"
+
+# 3. Optional: remove bootstrap state bucket + OIDC role once empty
+aws s3 rm "s3://<tfstate-bucket>" --recursive --region ap-south-1
+cd ..\bootstrap
+terraform destroy
+```
+
+---
+
+## Common Deployment Fixes
+
+| Issue | Likely Cause | Fix |
+|---|---|---|
+| `502` or `500` from `/api/*` right after deploy | SSM parameters still hold placeholder strings | Re-run Step 5 (`aws ssm put-parameter --overwrite`), wait ~30s or update Lambda env/redeploy |
+| Database timeout / SSL error | `DATABASE_URL` missing `?sslmode=require` or Neon branch paused | Verify Neon URL includes `?sslmode=require`; run `.\scripts\migrate.ps1` |
+| CloudFront serves stale JS after deploy | Cached HTML or asset | Workflow invalidates `/*`; verify HTML objects have `Cache-Control: no-cache, no-store, must-revalidate` |
+| Document stuck in `pending_upload` / `queued` | Browser PUT blocked or S3 trigger not invoked | Check CloudWatch logs `/aws/lambda/enterprise-rag-ingest-trigger` and `/aws/lambda/enterprise-rag-ingest-worker` |
+| OIDC login fails in GitHub Actions | `github_repo` mismatch or missing `production` env | Verify `AWS_DEPLOY_ROLE_ARN` points to `infra/bootstrap` role bound to your exact `<owner>/<repo>` |
+
+---
+
+## Local Single-Node Reference
+
+For local Docker Compose or local Python/Node development, see [README.md](../README.md#quickstart-guide) and [OPERATIONS.md](OPERATIONS.md).

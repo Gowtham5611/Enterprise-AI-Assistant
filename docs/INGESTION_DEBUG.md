@@ -21,7 +21,7 @@ Uploaded documents (e.g. `FINAL_REPORT.pdf` and `.txt` files) remain in `status=
    - When `ALLOW_LOCAL_FALLBACKS=False` (the default to ensure real embeddings/LLM are used), DEV MODE fell through to `process_document_task.delay(str(doc_id))` even though neither Redis nor a Celery worker was running.
 2. **Synchronous `kombu` retry blocking + swallowed exception**:
    - Calling `.delay()` synchronously inside the async FastAPI handler blocked the event loop for 20 Redis connection retries (~40s), then caught and swallowed the `OperationalError` with `logger.warning("celery_enqueue_failed", ...)`.
-   - Because `await db.commit()` had already committed `status="queued"` before `_enqueue_ingestion()`, the document stayed `"queued"` in the DB forever with `page_count=0`.
+   - Because `await db.commit()` had already committed `status="queued"` before `_enqueue_ingestion()`, the document stayed `"queued"` in the DB indefinitely with `page_count=0`.
 3. **No startup recovery or worker liveness check**:
    - No background worker queue was started or verified alive in DEV MODE, and documents stuck in `queued`/`parsing`/`chunking`/`embedding` were never recovered on restart.
 4. **No `stage` / `progress_percent` observability**:

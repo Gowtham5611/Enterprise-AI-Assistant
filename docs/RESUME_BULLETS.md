@@ -1,0 +1,5 @@
+# Resume Bullets
+
+- **Architected a dual-mode Enterprise AI RAG & Multi-Agent platform** running locally on Docker Compose (PostgreSQL, Qdrant, Redis, MinIO, Celery) and deployed on an event-driven AWS serverless stack (CloudFront OAC + S3 static Next.js export + arm64 Mangum/FastAPI Lambda Function URL + DynamoDB TTL cache/rate-limiter + Neon/Qdrant Cloud).
+- **Engineered an asynchronous, idempotent document & report pipeline** using 5-minute S3 pre-signed PUT uploads, an S3-to-SQS validation Lambda (`ingest_trigger`), DLQ-backed SQS worker Lambdas (`maxReceiveCount=3`, partial batch failures, deterministic `uuid5` Qdrant vector IDs), and DynamoDB job polling (`GET /api/v1/jobs/{id}`) for multi-agent LangGraph synthesis.
+- **Automated Infrastructure-as-Code, OIDC CI/CD, and observability** across modular Terraform (`infra/bootstrap/`, `infra/terraform/`), GitHub Actions OIDC pipelines, CloudWatch JSON logging/alarms, and an automated Terraform resource policy gate (`scripts/resource_policy_check.py`) enforcing an approved serverless footprint.

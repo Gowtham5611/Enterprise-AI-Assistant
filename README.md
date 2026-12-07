@@ -1,63 +1,46 @@
 # Enterprise AI Knowledge & Research Assistant
 
-**Permission-aware RAG, Multi-Agent Research and Knowledge Management Engine**
+**Permission-aware RAG, Multi-Agent Research, and Serverless Cloud Knowledge Platform**
 
+[![CI](https://github.com/Gowtham5611/Enterprise-AI-Assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/Gowtham5611/Enterprise-AI-Assistant/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-14-000000?logo=nextdotjs&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![Qdrant](https://img.shields.io/badge/Qdrant-Vector_DB-DC244C)
-![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)
+![AWS Serverless](https://img.shields.io/badge/AWS-Serverless_Lambda-FF9900?logo=amazonaws&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-Enterprise AI Knowledge & Research Assistant is a distributed platform that lets employees **upload company documents (PDF, DOCX, XLSX, CSV, TXT, MD) and ask questions in a ChatGPT-style interface**. Answers are generated only from the uploaded documents, with page-level citations. It decouples the web application and role-gated REST API (FastAPI) from asynchronous document ingestion (Celery workers or an in-process DEV MODE worker), hybrid retrieval (dense + BM25 with cross-encoder reranking), multi-agent research (LangGraph), tool integration (MCP) and an offline retrieval fine-tuning and evaluation loop.
-
-> The goal: instead of searching through hundreds of pages of HR policies, reports and papers, an employee asks a question and gets a short, grounded, cited answer in seconds, and only from documents they are allowed to see.
+Enterprise AI Knowledge & Research Assistant enables teams to **upload internal documents (PDF, DOCX, XLSX, CSV, TXT, MD) and ask questions through a citation-backed chat and multi-agent research workspace**. Answers are grounded strictly in retrieved evidence with page-level citations and retrieval-time RBAC isolation. The platform runs identically on local Docker Compose (`DEPLOY_MODE=local`) and event-driven AWS Serverless infrastructure (`DEPLOY_MODE=aws`).
 
 ---
 
 ## System Architecture
 
-```
-                    ┌──────────────────────────┐
-   Browser ────────►│        frontend/         │
- (Chat, Docs,       │   Next.js 14 + Tailwind  │
-  Research, Admin)  └────────────┬─────────────┘
-                                 │ REST + SSE (streaming)
-                    ┌────────────▼─────────────┐        ┌──────────────────────────┐
-                    │         backend/         │◄──────►│   LLM provider           │
-                    │  FastAPI · JWT · RBAC    │        │   Gemini / Ollama        │
-                    │  RAG · LangGraph · MCP   │        └──────────────────────────┘
-                    └───┬──────┬──────┬────┬───┘
-                        │      │      │    │
-          ┌─────────────▼┐ ┌───▼────┐ ┌▼────▼───┐  ┌────────────┐
-          │ PostgreSQL 16│ │ Redis 7│ │  Qdrant │  │ MinIO (S3) │
-          │ users, docs, │ │ cache, │ │ dense + │  │ raw files  │
-          │ chats, logs  │ │ queue  │ │ BM25    │  └─────▲──────┘
-          └──────▲───────┘ └───▲────┘ └────▲────┘        │
-                 │             │           │             │
-                 └─────────────┴───────────┴─────────────┘
-                              ┌──────────────────────────┐
-                              │   Celery ingestion worker │
-                              │ parse → chunk → embed →   │
-                              │ index → status updates    │
-                              └──────────────────────────┘
-```
+![Enterprise AI Serverless Architecture](docs/architecture.png)
 
-### Service Responsibilities
+The architecture separates low-latency API/chat serving from event-driven ingestion and long-running research execution using toggleable infrastructure adapters (`STORAGE_BACKEND`, `QUEUE_BACKEND`, `CACHE_BACKEND`, `SECRETS_BACKEND`, `LLM_BACKEND`):
 
-| Service | Technology | Port | Responsibilities |
+| Layer | Local / Docker (`DEPLOY_MODE=local`) | AWS Serverless (`DEPLOY_MODE=aws`) | Responsibilities |
 |---|---|---|---|
-| `frontend` | Next.js 14, TypeScript, Tailwind, shadcn/ui, TanStack Query | 3000 | Chat with streaming answers and citations, document management, research and agent pages, admin dashboard. |
-| `backend` | Python 3.11+, FastAPI, SQLAlchemy 2 (async), Alembic | 8000 | Auth (JWT + refresh rotation), RBAC, document API, hybrid retrieval, answer generation, agents, MCP, metrics. |
-| `worker` | Celery + Redis (or in-process `local_worker` in DEV MODE) | n/a | Background ingestion: parsing, OCR fallback, chunking, embedding, indexing, retries, progress & status updates. |
-| `postgres` | PostgreSQL 16 (SQLite `local_demo.db` in DEV MODE) | 5432 | Users, documents, permissions, conversations, feedback, agent runs, usage and audit logs, model versions. |
-| `qdrant` | Qdrant (embedded `local://` path in DEV MODE) | 6333 | Dense and sparse (BM25) vectors with permission payload filters. |
-| `redis` | Redis 7 (`FakeRedis` in DEV MODE) | 6379 | Rate limiting, semantic cache, Celery broker, token revocation. |
-| `minio` | MinIO (S3 compatible; `.local_storage` in DEV MODE) | 9000 | Raw uploaded files. |
-| `ollama` (optional) | Ollama | 11434 | Offline local LLM fallback. |
-| `prometheus` | Prometheus | 9090 | Metrics scraping. |
+| **Frontend** | Next.js 14 standalone (`localhost:3000`) | Static export on **S3** behind **CloudFront** (OAC) | Chat with SSE streaming & citations, document browser, research studio, admin portal |
+| **API** | FastAPI (`uvicorn`, port 8000) | **AWS Lambda** (`arm64`, Mangum) + Function URL | JWT auth with refresh rotation, RBAC, pre-signed URLs, hybrid RAG, MCP tools |
+| **Workers** | Celery + Redis (or in-process `local_worker`) | **S3 Events -> SQS (+ DLQ) -> Lambda** (`ingest_worker`, `report_worker`) | Parsing, chunking, SHA-256 deduplication, Document Cards, batch embeddings, report runs |
+| **Relational DB** | PostgreSQL 16 (SQLite in DEV MODE) | Managed Postgres (e.g., **Neon** with `NullPool` + TLS) | Users, document metadata, permissions, conversations, audit logs, feedback |
+| **Vector Store** | Qdrant (`localhost:6333` or embedded) | **Qdrant Cloud** (`enterprise_chunks`) | Dense + sparse BM25 vectors with retrieval-time permission payload filters |
+| **Cache / State** | Redis 7 (`FakeRedis` in DEV MODE) | **DynamoDB** TTL tables (`jobs`, `cache`, `ratelimit`) | Async job tracking, permission-scoped semantic cache, rate limits, token revocation |
+| **Object Storage** | MinIO (`localhost:9000` or `.local_storage`) | Private encrypted **Amazon S3** (`site/`, `uploads/`, `reports/`) | Static web assets, pre-signed direct document uploads, generated DOCX/PDF reports |
+| **Config / Secrets** | `.env` environment variables | **AWS SSM Parameter Store** (`SecureString`) | Runtime database DSNs, JWT keys, and external API credentials |
+| **Policy & IaC** | Docker Compose | **Terraform** (`infra/terraform` + `infra/bootstrap`) + GitHub OIDC | Reproducible provisioning enforced by `scripts/resource_policy_check.py` |
+
+- **Documentation**: See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the live deployment runbook, [docs/OPERATIONS.md](docs/OPERATIONS.md) for alarms and runbooks, [docs/CAPACITY_AND_LIMITS.md](docs/CAPACITY_AND_LIMITS.md) for quotas and capacity planning, and [infra/terraform/README.md](infra/terraform/README.md) for Terraform modules.
+
+### Quick Start (Local, LocalStack, & AWS Serverless)
+- **Local Docker Compose (no AWS required)**: `make local-up` (or `docker compose up --build -d`)
+- **LocalStack Emulation (S3 / SQS / DynamoDB)**: `make localstack-up` (`localhost:4566`, auto-initializes bucket, queues/DLQs, and DynamoDB TTL tables)
+- **Build arm64 Lambda Bundles & Static Frontend**: `./scripts/build_lambda.sh` and `NEXT_OUTPUT=export NEXT_PUBLIC_API_URL=/api/v1 npm run build`
+- **Production AWS Deployment**: Follow the step-by-step runbook in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (bootstrap state & OIDC -> SSM parameters -> Neon migrations -> Qdrant init -> GitHub Actions `Deploy` -> `scripts/smoke_test.py`).
 
 ---
 
@@ -119,42 +102,61 @@ The LLM is **not** trained from scratch. The retrieval stack is fine-tuned and m
 
 ```
 enterprise-ai-assistant/
-├── docker-compose.yml          # Dev stack (frontend, backend, worker, postgres, redis, qdrant, minio, ollama, prometheus)
-├── docker-compose.prod.yml     # Production stack behind nginx
-├── Makefile                    # up, down, dev, seed, test, lint, eval, eval-qa, train, reindex, verify
-├── .env.example                # All configuration (copy to .env)
-├── scripts/                    # start.ps1, run_local_backend.py, seed.py, make_sample_docs.py, reindex.py, eval_qa.py, eval_ablation.py, verify_acceptance.py, load_test.py, backup.sh, restore.sh
-├── infra/                      # prometheus.yml, nginx.conf, grafana-dashboard.json, ollama-entrypoint.sh
+├── docker-compose.yml              # Local stack (frontend, backend, worker, postgres, redis, qdrant, minio, ollama, prometheus)
+├── docker-compose.localstack.yml   # LocalStack S3 / SQS / DynamoDB emulation
+├── Makefile                        # local-up, localstack-up, build-lambdas, infra-plan, migrate, seed-admin, smoke, test, lint
+├── .env.example                    # Environment configuration template
+├── lambda/                         # Serverless worker entrypoints (ingest_trigger, ingest_worker, report_worker)
+├── infra/
+│   ├── bootstrap/                  # One-time S3 remote state bucket + GitHub OIDC deploy role
+│   ├── terraform/                  # CloudFront, S3, Lambda (arm64), SQS + DLQs, DynamoDB, SSM, CloudWatch, Budgets
+│   └── prometheus.yml, nginx.conf, grafana-dashboard.json
+├── scripts/                        # build_lambda.sh, resource_policy_check.py, migrate.ps1/.sh, init_qdrant.py, seed_admin.py, smoke_test.py
 ├── backend/
 │   ├── Dockerfile
 │   ├── pyproject.toml
 │   ├── app/
-│   │   ├── main.py, config.py, deps.py
-│   │   ├── core/               # security, logging, rate limiting, errors
-│   │   ├── db/                 # SQLAlchemy models, session, Alembic migrations
-│   │   ├── api/                # auth, users, documents, datasets, chat, research, agents, feedback, admin, health
+│   │   ├── main.py, config.py, deps.py, lambda_handler.py
+│   │   ├── storage/                # StorageBackend (LocalStorage, S3 pre-signed PUT/GET)
+│   │   ├── core/                   # security, logging (secret scrubbing), secrets (env/ssm), rate limiting, errors
+│   │   ├── db/                     # SQLAlchemy models, NullPool Neon session factory, Alembic migrations
+│   │   ├── api/                    # auth, users, documents, datasets, chat, research, agents, jobs, feedback, admin, health
 │   │   ├── services/
-│   │   │   ├── ingestion/      # parsers, chunker, contextual, multimodal, pipeline, document cards
-│   │   │   ├── retrieval/      # embeddings, vector store, hybrid, reranker, query rewrite, cache
-│   │   │   ├── graph/          # NetworkX Knowledge Graph (GraphRAG)
-│   │   │   ├── sql/            # sqlglot-validated Text-to-SQL over CSV/XLSX
-│   │   │   ├── llm/            # provider abstraction (Gemini, Ollama, OpenAI), prompts
-│   │   │   ├── rag/            # chain, citations, guardrails
-│   │   │   ├── agents/         # LangGraph graph, supervisor, research, analysis, data, report, sandbox, memory
-│   │   │   ├── mcp/            # MCP server and client
-│   │   │   └── reports/        # DOCX / PDF exporter
-│   │   └── workers/            # Celery app/tasks + DEV MODE local_worker
-│   ├── training/               # synthetic QA, hard negatives, fine-tuning, evaluate, promote, ablation
-│   └── tests/                  # pytest suites and QA fixtures
+│   │   │   ├── ingestion/          # parsers, chunker, contextual, multimodal, pipeline, document cards
+│   │   │   ├── retrieval/          # embeddings, vector store, hybrid, reranker, query rewrite, cache
+│   │   │   ├── graph/              # NetworkX Knowledge Graph (GraphRAG)
+│   │   │   ├── sql/                # sqlglot-validated Text-to-SQL over CSV/XLSX
+│   │   │   ├── llm/                # provider abstraction (Gemini, Groq, Ollama, OpenAI), prompts
+│   │   │   ├── rag/                # chain, citations, guardrails
+│   │   │   ├── agents/             # LangGraph graph, supervisor, research, analysis, data, report, sandbox, memory
+│   │   │   ├── mcp/                # MCP server and client
+│   │   │   └── reports/            # DOCX / PDF exporter
+│   │   └── workers/                # Celery tasks, SQS consumer, DEV MODE local_worker
+│   ├── training/                   # synthetic QA, hard negatives, fine-tuning, evaluate, promote, ablation
+│   └── tests/                      # pytest unit & integration suites
 ├── frontend/
 │   ├── Dockerfile
-│   ├── src/app/                # pages: login, dashboard, documents, chat, research, agents, admin/*
-│   ├── src/components/         # UI components (chat workspace, documents table, citation panel)
-│   └── e2e/                    # Playwright tests and screenshot capture
-├── notebooks/                  # train_on_colab.ipynb
-├── models/                     # fine-tuned model versions (gitignored)
-└── docs/                       # ARCHITECTURE, API, TRAINING, EVALUATION, QA_EVAL, PERFORMANCE, INGESTION_DEBUG, STATUS, ASSUMPTIONS, RUNBOOK, DEPLOYMENT, INTERVIEW_GUIDE, RESUME, screenshots/
+│   ├── src/app/                    # pages: login, dashboard, documents, chat, research, agents, admin/*
+│   ├── src/components/             # UI components (chat workspace, documents table, citation panel)
+│   └── e2e/                        # Playwright tests
+└── docs/                           # DEPLOYMENT, OPERATIONS, CAPACITY_AND_LIMITS, INTERVIEW_NOTES, architecture.png, screenshots/
 ```
+
+---
+
+## Screenshots
+
+| Chat & Citations | Documents & Ingestion |
+|---|---|
+| ![Chat with Citations](docs/screenshots/chat_citations.png) | ![Documents Management](docs/screenshots/documents.png) |
+
+| Multi-Agent Timeline | Research Report Export |
+|---|---|
+| ![Agent Timeline](docs/screenshots/agent_timeline.png) | ![Research Report](docs/screenshots/research_report.png) |
+
+| Analytics Dashboard | Admin & Evaluation |
+|---|---|
+| ![Dashboard](docs/screenshots/dashboard.png) | ![Admin Evaluation](docs/screenshots/admin_evaluation.png) |
 
 ---
 
@@ -320,8 +322,8 @@ make eval
   - *Cause*: Neither `GEMINI_API_KEY` nor a running Ollama instance (`http://localhost:11434`) is reachable.
   - *Fix*: Set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env`, or start Ollama and pull `llama3.2:3b`.
 - **Slow answers on CPU**:
-  - *Cause*: Cold PyTorch `CrossEncoder` loading or Gemini Free Tier 15-RPM rate limits.
-  - *Fix*: The reranker now uses the ONNX `fastembed` backend for HuggingFace models (~3s warm load) capped at 16 candidates, and models are warmed at startup.
+  - *Cause*: Cold PyTorch `CrossEncoder` loading or upstream LLM provider rate limits.
+  - *Fix*: The reranker uses the ONNX `fastembed` backend (~3s warm load) capped at 16 candidates, and models are warmed at startup; configure `GROQ_API_KEY` for fallback inference when needed.
 
 ---
 
