@@ -16,7 +16,7 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com{{ github.repository }}.git"
           git fetch --depth 1 origin "${{ github.ref_name }}"
           git checkout -B "${{ github.ref_name }}" FETCH_HEAD
       - uses: actions/setup-python@v5
@@ -31,7 +31,7 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com{{ github.repository }}.git"
           git fetch --depth 1 origin "${{ github.ref_name }}"
           git checkout -B "${{ github.ref_name }}" FETCH_HEAD
       - uses: actions/setup-python@v5
@@ -73,7 +73,7 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com{{ github.repository }}.git"
           git fetch --depth 1 origin "${{ github.ref_name }}"
           git checkout -B "${{ github.ref_name }}" FETCH_HEAD
       - uses: actions/setup-python@v5
@@ -90,7 +90,7 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com{{ github.repository }}.git"
           git fetch --depth 1 origin "${{ github.ref_name }}"
           git checkout -B "${{ github.ref_name }}" FETCH_HEAD
       - uses: actions/setup-node@v4
@@ -119,7 +119,7 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com{{ github.repository }}.git"
           git fetch --depth 1 origin "${{ github.ref_name }}"
           git checkout -B "${{ github.ref_name }}" FETCH_HEAD
       - uses: hashicorp/setup-terraform@v3
@@ -148,6 +148,6 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com${{ github.repository }}.git"
+          git remote add origin "https://x-access-token:${{ github.token }}@https://github.com{{ github.repository }}.git"
           git fetch --depth 1 origin "${{ github.ref_name }}"
           git checkout -B "${{ github.ref_name }}" FETCH_HEAD
