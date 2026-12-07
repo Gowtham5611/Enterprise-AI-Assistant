@@ -1,7 +1,10 @@
-.PHONY: up down dev seed test lint eval eval-qa train reindex verify
+.PHONY: up down dev local-up localstack-up build-lambdas infra-plan infra-apply infra-destroy resource-policy deploy deploy-checklist smoke migrate seed seed-admin test lint eval eval-qa train reindex verify
 
 dev:
 	powershell -ExecutionPolicy Bypass -File scripts/start.ps1
+
+local-up:
+	docker compose up --build -d
 
 up:
 	docker compose up --build -d
@@ -9,15 +12,56 @@ up:
 down:
 	docker compose down
 
+localstack-up:
+	docker compose -f docker-compose.localstack.yml up -d
+
+build-lambdas:
+	bash scripts/build_lambda.sh
+
+infra-plan: build-lambdas
+	cd infra/terraform && terraform init && terraform plan -out=plan.out
+	python scripts/resource_policy_check.py infra/terraform/plan.out --tf-dir infra/terraform
+
+infra-apply:
+	cd infra/terraform && terraform apply plan.out
+
+infra-destroy:
+	cd infra/terraform && terraform destroy
+
+resource-policy:
+	python scripts/resource_policy_check.py --tf-dir infra/terraform
+
+deploy: infra-plan infra-apply
+
+deploy-checklist:
+	@echo "=== Deployment Pre-flight Checklist ==="
+	@echo "1. Bootstrap remote state + OIDC role: cd infra/bootstrap && terraform apply"
+	@echo "2. Configure GitHub Variables (AWS_DEPLOY_ROLE_ARN, TF_STATE_BUCKET, AWS_REGION) and production environment"
+	@echo "3. Populate AWS SSM SecureString parameters under /enterprise-rag/prod/*"
+	@echo "4. Run database migrations: make migrate"
+	@echo "5. Initialize Qdrant collection: python scripts/init_qdrant.py"
+	@echo "6. Seed admin user: make seed-admin"
+	@echo "7. Run GitHub Actions Deploy workflow or push v* tag"
+	@echo "8. Verify deployment: make smoke URL=https://<distribution>.cloudfront.net"
+
+migrate:
+	bash scripts/migrate.sh
+
+seed-admin:
+	python scripts/seed_admin.py
+
+smoke:
+	python scripts/smoke_test.py --base-url "$(URL)"
+
 seed:
 	docker compose exec backend python scripts/seed.py
 
 test:
-	cd backend && pytest -v --cov=app
+	cd backend && python -m pytest -v --cov=app
 	cd frontend && npm run test
 
 lint:
-	cd backend && ruff check app tests training ../scripts
+	cd backend && ruff check app tests training ../scripts ../lambda
 	cd frontend && npm run lint && npm run typecheck
 
 eval:

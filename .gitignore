@@ -40,4 +40,23 @@ minio_data/
 *.db
 *.sqlite
 *.sqlite3
+# Private local notes (never commit)
+.private/
+
+# Terraform state & build artifacts (never commit)
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.pem
+.terraform/
+**/.terraform/
+infra/terraform/.terraform/
+plan.out
+**/plan.out
+infra/terraform/plan.out
+infra/terraform/builds/
+build/
+*.zip
+*.tsbuildinfo
+
 local_demo.db
