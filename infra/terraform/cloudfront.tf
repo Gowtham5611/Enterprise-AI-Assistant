@@ -38,6 +38,46 @@ resource "aws_cloudfront_response_headers_policy" "security_headers" {
   }
 }
 
+resource "aws_cloudfront_function" "static_routes" {
+  name    = "${local.name_prefix}-static-routes"
+  runtime = "cloudfront-js-2.0"
+  comment = "Rewrite extensionless and dynamic static-export routes (/chat/<id>, /agents/<id>) to exported HTML"
+  publish = true
+  code    = <<-EOF
+    function handler(event) {
+      var request = event.request;
+      var uri = request.uri;
+
+      if (uri === "/") {
+        request.uri = "/index.html";
+        return request;
+      }
+
+      var lastSlash = uri.lastIndexOf("/");
+      var lastSegment = uri.substring(lastSlash + 1);
+      if (lastSegment.indexOf(".") !== -1) {
+        return request;
+      }
+
+      if (uri.length > 1 && uri.endsWith("/")) {
+        uri = uri.slice(0, -1);
+      }
+
+      if (uri.startsWith("/chat/")) {
+        request.uri = "/chat/index.html";
+        return request;
+      }
+      if (uri.startsWith("/agents/")) {
+        request.uri = "/agents/index.html";
+        return request;
+      }
+
+      request.uri = uri + ".html";
+      return request;
+    }
+  EOF
+}
+
 data "aws_cloudfront_cache_policy" "caching_optimized" {
   name = "Managed-CachingOptimized"
 }
@@ -84,6 +124,11 @@ resource "aws_cloudfront_distribution" "cdn" {
     compress                   = true
     cache_policy_id            = data.aws_cloudfront_cache_policy.caching_optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security_headers.id
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.static_routes.arn
+    }
   }
 
   ordered_cache_behavior {
@@ -98,18 +143,18 @@ resource "aws_cloudfront_distribution" "cdn" {
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security_headers.id
   }
 
-  # Next.js static export SPA fallback
+  # Render exported 404.html for genuinely unknown keys; valid routes are rewritten by static_routes function.
   custom_error_response {
     error_code            = 403
-    response_code         = 200
-    response_page_path    = "/index.html"
+    response_code         = 404
+    response_page_path    = "/404.html"
     error_caching_min_ttl = 10
   }
 
   custom_error_response {
     error_code            = 404
-    response_code         = 200
-    response_page_path    = "/index.html"
+    response_code         = 404
+    response_page_path    = "/404.html"
     error_caching_min_ttl = 10
   }
 

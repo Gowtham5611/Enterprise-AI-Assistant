@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from scripts.make_sample_docs import make_all_sample_docs  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
+from app.config import get_settings  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db.models import Document, DocumentAccess, EvalRun, User  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
@@ -51,7 +52,13 @@ SEED_USERS = [
 
 
 async def seed_users() -> dict[str, User]:
-    """Create demo users if they do not already exist."""
+    """Create demo users ONLY in local mode (never in AWS/production)."""
+    settings = get_settings()
+    if settings.is_aws_mode or settings.ENVIRONMENT.lower() == "production":
+        raise RuntimeError(
+            "Refusing to seed hardcoded demo accounts when DEPLOY_MODE=aws or "
+            "ENVIRONMENT=production. Use scripts/seed_admin.py instead."
+        )
     factory = get_session_factory()
     users_by_email: dict[str, User] = {}
     async with factory() as db:

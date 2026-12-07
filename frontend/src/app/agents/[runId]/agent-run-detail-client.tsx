@@ -1,6 +1,8 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -35,9 +37,20 @@ interface AgentRunDetail {
 }
 
 export function AgentRunDetailClient({ runId }: { runId: string }) {
+  const pathname = usePathname();
+  const resolvedRunId = React.useMemo(() => {
+    if (runId && runId !== "index") return runId;
+    if (pathname && pathname.startsWith("/agents/")) {
+      const seg = pathname.slice("/agents/".length).split("/")[0];
+      if (seg && seg !== "index") return seg;
+    }
+    return runId;
+  }, [runId, pathname]);
+
   const runQuery = useQuery({
-    queryKey: ["agent-run", runId],
-    queryFn: () => apiFetch<AgentRunDetail>(`/agents/runs/${runId}`),
+    queryKey: ["agent-run", resolvedRunId],
+    enabled: Boolean(resolvedRunId && resolvedRunId !== "index"),
+    queryFn: () => apiFetch<AgentRunDetail>(`/agents/runs/${resolvedRunId}`),
   });
 
   const run = runQuery.data;

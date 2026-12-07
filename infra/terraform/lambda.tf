@@ -1,4 +1,5 @@
 locals {
+  lambda_builds_dir = var.lambda_builds_dir != "" ? var.lambda_builds_dir : "${path.module}/builds"
   common_lambda_env = {
     DEPLOY_MODE              = "aws"
     ENVIRONMENT              = "production"
@@ -23,8 +24,10 @@ locals {
 
 resource "aws_lambda_layer_version" "deps" {
   layer_name               = "${local.name_prefix}-deps"
-  filename                 = "${var.lambda_builds_dir}/deps_layer.zip"
-  source_code_hash         = try(filebase64sha256("${var.lambda_builds_dir}/deps_layer.zip"), null)
+  filename                 = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/deps_layer.zip" : null
+  s3_bucket                = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key                   = var.artifacts_bucket != "" ? "artifacts/deps_layer.zip" : null
+  source_code_hash         = try(filebase64sha256("${local.lambda_builds_dir}/deps_layer.zip"), null)
   compatible_runtimes      = ["python3.11"]
   compatible_architectures = ["arm64"]
 }
@@ -36,8 +39,10 @@ resource "aws_lambda_function" "api" {
   runtime                        = "python3.11"
   architectures                  = ["arm64"]
   handler                        = "app.lambda_handler.handler"
-  filename                       = "${var.lambda_builds_dir}/api.zip"
-  source_code_hash               = try(filebase64sha256("${var.lambda_builds_dir}/api.zip"), null)
+  filename                       = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/api.zip" : null
+  s3_bucket                      = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key                         = var.artifacts_bucket != "" ? "artifacts/api.zip" : null
+  source_code_hash               = try(filebase64sha256("${local.lambda_builds_dir}/api.zip"), null)
   layers                         = [aws_lambda_layer_version.deps.arn]
   memory_size                    = 512
   timeout                        = 29
@@ -62,8 +67,10 @@ resource "aws_lambda_function" "ingest_trigger" {
   runtime          = "python3.12"
   architectures    = ["arm64"]
   handler          = "handler.handler"
-  filename         = "${var.lambda_builds_dir}/ingest_trigger.zip"
-  source_code_hash = try(filebase64sha256("${var.lambda_builds_dir}/ingest_trigger.zip"), null)
+  filename         = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/ingest_trigger.zip" : null
+  s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key           = var.artifacts_bucket != "" ? "artifacts/ingest_trigger.zip" : null
+  source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/ingest_trigger.zip"), null)
   memory_size      = 128
   timeout          = 15
 
@@ -92,8 +99,10 @@ resource "aws_lambda_function" "ingest_worker" {
   runtime                        = "python3.11"
   architectures                  = ["arm64"]
   handler                        = "handler.handler"
-  filename                       = "${var.lambda_builds_dir}/ingest_worker.zip"
-  source_code_hash               = try(filebase64sha256("${var.lambda_builds_dir}/ingest_worker.zip"), null)
+  filename                       = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/ingest_worker.zip" : null
+  s3_bucket                      = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key                         = var.artifacts_bucket != "" ? "artifacts/ingest_worker.zip" : null
+  source_code_hash               = try(filebase64sha256("${local.lambda_builds_dir}/ingest_worker.zip"), null)
   layers                         = [aws_lambda_layer_version.deps.arn]
   memory_size                    = 1024
   timeout                        = 300
@@ -120,8 +129,10 @@ resource "aws_lambda_function" "report_worker" {
   runtime                        = "python3.11"
   architectures                  = ["arm64"]
   handler                        = "handler.handler"
-  filename                       = "${var.lambda_builds_dir}/report_worker.zip"
-  source_code_hash               = try(filebase64sha256("${var.lambda_builds_dir}/report_worker.zip"), null)
+  filename                       = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/report_worker.zip" : null
+  s3_bucket                      = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key                         = var.artifacts_bucket != "" ? "artifacts/report_worker.zip" : null
+  source_code_hash               = try(filebase64sha256("${local.lambda_builds_dir}/report_worker.zip"), null)
   layers                         = [aws_lambda_layer_version.deps.arn]
   memory_size                    = 1024
   timeout                        = 900

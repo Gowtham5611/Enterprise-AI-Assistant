@@ -28,22 +28,16 @@ variable "alert_email" {
   default     = ""
 }
 
-variable "github_repo" {
-  description = "GitHub repository in 'owner/repo' format allowed to assume OIDC deploy role."
-  type        = string
-  default     = "Gowtham5611/Enterprise-AI-Assistant"
-}
-
 variable "lambda_builds_dir" {
-  description = "Directory containing pre-built Lambda zip artifacts from scripts/build_lambda.sh."
+  description = "Directory containing pre-built Lambda zip artifacts from scripts/build_lambda.sh (defaults to <module>/builds)."
   type        = string
-  default     = "${path.module}/builds"
+  default     = ""
 }
 
-variable "create_oidc_provider" {
-  description = "Set false if your AWS account already has an OIDC provider for token.actions.githubusercontent.com."
-  type        = bool
-  default     = true
+variable "artifacts_bucket" {
+  description = "Optional S3 bucket holding pre-uploaded Lambda zips under artifacts/ (avoids direct 50 MB upload cap)."
+  type        = string
+  default     = ""
 }
 
 variable "llm_backend" {

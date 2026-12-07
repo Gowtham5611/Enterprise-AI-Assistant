@@ -1,4 +1,4 @@
-﻿name: Deploy Serverless AWS
+name: Deploy Serverless AWS
 
 on:
   workflow_dispatch:
@@ -7,8 +7,8 @@ on:
       - "v*"
 
 env:
-  GIT_DEFAULT_HASH: sha256
   AWS_REGION: ap-south-1
+  TERRAFORM_VERSION: "1.11.4"
 
 permissions:
   id-token: write
@@ -29,7 +29,7 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Build arm64 Lambda zip artifacts
+      - name: Build arm64 Lambda zip artifacts & verify sizes
         run: |
           chmod +x scripts/build_lambda.sh
           ./scripts/build_lambda.sh
@@ -49,9 +49,14 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Upload Lambda artifacts to S3 artifact prefix
+        run: |
+          aws s3 cp infra/terraform/builds/ "s3://${{ vars.TF_STATE_BUCKET }}/artifacts/" \
+            --recursive --exclude "*" --include "*.zip"
+
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.9.8"
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
 
       - name: Terraform init, plan & resource policy check
         run: |
@@ -64,7 +69,7 @@ jobs:
           terraform validate
           terraform plan -input=false -out=plan.out \
             -var="alert_email=${{ vars.ALERT_EMAIL }}" \
-            -var="github_repo=${{ github.repository }}"
+            -var="artifacts_bucket=${{ vars.TF_STATE_BUCKET }}"
           terraform show -json plan.out > plan.json
           python ../../scripts/resource_policy_check.py plan.json --tf-dir .
 
@@ -84,26 +89,27 @@ jobs:
             --exclude "*.html" \
             --cache-control "public,max-age=31536000,immutable"
           aws s3 sync frontend/out "s3://${{ steps.tf.outputs.bucket }}/site/" \
+            --delete \
             --exclude "*" \
             --include "*.html" \
             --cache-control "no-cache,no-store,must-revalidate"
 
-      - name: Invalidate CloudFront entry documents
+      - name: Invalidate CloudFront distribution
         run: |
           aws cloudfront create-invalidation \
             --distribution-id "${{ steps.tf.outputs.cf_id }}" \
-            --paths "/index.html" "/404.html"
+            --paths "/*"
 
       - name: Run deployment smoke test
-        if: ${{ vars.SMOKE_TEST_EMAIL != '' && secrets.SMOKE_TEST_PASSWORD != '' }}
         env:
           SMOKE_TEST_EMAIL: ${{ vars.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
         run: |
-          python scripts/smoke_test.py --base-url "${{ steps.tf.outputs.cf_url }}"
-
-      - name: Basic CloudFront health smoke test
-        if: ${{ vars.SMOKE_TEST_EMAIL == '' }}
-        run: |
-          curl -sf "${{ steps.tf.outputs.cf_url }}/api/health"
-          curl -sf "${{ steps.tf.outputs.cf_url }}/api/ready"
+          if [[ -n "${SMOKE_TEST_EMAIL:-}" && -n "${SMOKE_TEST_PASSWORD:-}" ]]; then
+            python scripts/smoke_test.py \
+              --base-url "${{ steps.tf.outputs.cf_url }}" \
+              --email "${SMOKE_TEST_EMAIL}" \
+              --password "${SMOKE_TEST_PASSWORD}"
+          else
+            python scripts/smoke_test.py --base-url "${{ steps.tf.outputs.cf_url }}"
+          fi

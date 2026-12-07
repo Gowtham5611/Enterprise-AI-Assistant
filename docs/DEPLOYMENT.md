@@ -68,6 +68,7 @@ In GitHub (**Settings -> Secrets and variables -> Actions -> Variables**):
 | `TF_STATE_BUCKET` | Value from `terraform output tfstate_bucket_name` |
 | `AWS_REGION` | `ap-south-1` |
 | `ALERT_EMAIL` | Your email address for CloudWatch / budget SNS notifications |
+| `SMOKE_TEST_EMAIL` | Optional pre-seeded email for post-deploy smoke test (paired with Repository Secret `SMOKE_TEST_PASSWORD`) |
 
 Then create the deployment protection environment:
 1. Go to **Settings -> Environments -> New environment**.
@@ -78,7 +79,7 @@ Then create the deployment protection environment:
 
 ## Step 5: Store Runtime Secrets in AWS SSM Parameter Store
 
-Populate the `SecureString` parameters under `/enterprise-rag/prod/*` before deploying (never commit these values to git). Replace placeholder strings with your real keys:
+Populate the `SecureString` parameters under `/enterprise-rag/prod/*` directly before running migrations and deploying (Terraform only manages the non-secret `cors_origins` parameter so secret values never conflict with `terraform apply`). Replace placeholder strings with your real keys:
 
 ```powershell
 $JWT = [Convert]::ToBase64String((1..48 | ForEach-Object { Get-Random -Maximum 256 }))
@@ -213,7 +214,7 @@ terraform destroy
 
 | Issue | Likely Cause | Fix |
 |---|---|---|
-| `502` or `500` from `/api/*` right after deploy | SSM parameters still hold placeholder strings | Re-run Step 5 (`aws ssm put-parameter --overwrite`), wait ~30s or update Lambda env/redeploy |
+| `502` or `500` from `/api/*` right after deploy | Missing SSM parameter or typo under `/enterprise-rag/prod/*` | Re-run Step 5 (`aws ssm put-parameter --overwrite`) and verify parameter names via `aws ssm get-parameters-by-path` |
 | Database timeout / SSL error | `DATABASE_URL` missing `?sslmode=require` or Neon branch paused | Verify Neon URL includes `?sslmode=require`; run `.\scripts\migrate.ps1` |
 | CloudFront serves stale JS after deploy | Cached HTML or asset | Workflow invalidates `/*`; verify HTML objects have `Cache-Control: no-cache, no-store, must-revalidate` |
 | Document stuck in `pending_upload` / `queued` | Browser PUT blocked or S3 trigger not invoked | Check CloudWatch logs `/aws/lambda/enterprise-rag-ingest-trigger` and `/aws/lambda/enterprise-rag-ingest-worker` |

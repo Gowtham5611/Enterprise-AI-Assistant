@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -349,8 +349,25 @@ export function ChatMessageBubble({
   );
 }
 
-export function ChatWorkspace({ conversationId }: { conversationId?: string }) {
+export function ChatWorkspace({
+  conversationId: rawConversationId,
+}: {
+  conversationId?: string;
+}) {
   const router = useRouter();
+  const pathname = usePathname();
+  const conversationId = React.useMemo(() => {
+    if (rawConversationId && rawConversationId !== "index") {
+      return rawConversationId;
+    }
+    if (pathname && pathname.startsWith("/chat/")) {
+      const seg = pathname.slice("/chat/".length).split("/")[0];
+      if (seg && seg !== "index") {
+        return seg;
+      }
+    }
+    return undefined;
+  }, [rawConversationId, pathname]);
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
 

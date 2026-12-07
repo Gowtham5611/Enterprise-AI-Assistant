@@ -7,9 +7,19 @@ on:
     branches: [main]
 
 env:
-  GIT_DEFAULT_HASH: sha256
+  TERRAFORM_VERSION: "1.11.4"
 
 jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Audit BOMs, shell LF endings, paths & secrets
+        run: python scripts/audit_repo.py
+
   backend:
     runs-on: ubuntu-latest
     steps:
@@ -47,6 +57,18 @@ jobs:
           python -c "import sys; sys.path.insert(0, '..'); from scripts.seed import build_golden_set; build_golden_set()"
           python training/evaluate.py --no-db
 
+  lambda-packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build arm64 Lambda zips & enforce size limits
+        run: |
+          chmod +x scripts/build_lambda.sh
+          ./scripts/build_lambda.sh
+
   frontend:
     runs-on: ubuntu-latest
     steps:
@@ -77,7 +99,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.9.8"
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
       - name: Terraform format check
         run: terraform fmt -check -recursive infra/
       - name: Validate infra/bootstrap

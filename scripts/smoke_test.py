@@ -245,7 +245,23 @@ def run_smoke_test(base_url: str, *, email: str | None, password: str | None, ti
         return 1
     print("PASS: /api/v1/chat streamed answer with citations payload")
 
-    # 6. Cleanup test document
+    # 6. Static UI deep-link refresh check (when serving frontend HTML such as CloudFront)
+    root_code, root_body, root_headers = _request("GET", f"{base}/")
+    ct_root = str(root_headers.get("Content-Type", root_headers.get("content-type", ""))).lower()
+    if root_code == 200 and "text/html" in ct_root and b"<html" in root_body.lower():
+        sample_id = str(uuid.uuid4())
+        for route in (f"/chat/{sample_id}", f"/agents/{sample_id}", "/documents"):
+            r_code, r_body, r_hdrs = _request("GET", f"{base}{route}")
+            r_ct = str(r_hdrs.get("Content-Type", r_hdrs.get("content-type", ""))).lower()
+            if r_code != 200 or "text/html" not in r_ct or b"<html" not in r_body.lower():
+                print(
+                    f"FAIL: deep-link route {route} returned status={r_code} content-type={r_ct}",
+                    file=sys.stderr,
+                )
+                return 1
+        print("PASS: static deep links (/chat/<uuid>, /agents/<uuid>, /documents) returned HTTP 200")
+
+    # 7. Cleanup test document
     del_code, del_data = _json_request(
         "DELETE", f"{base}/api/v1/documents/{doc_id}", token=token
     )

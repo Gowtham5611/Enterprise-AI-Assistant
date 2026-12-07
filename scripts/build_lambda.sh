@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build lean arm64 Lambda zip artifacts (<250 MB unpacked; zero torch/OCR/heavy deps).
+# Build lean arm64 Lambda zip artifacts and enforce AWS size limits.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/infra/terraform/builds"
 WORK_DIR="${ROOT_DIR}/.lambda_build"
@@ -9,11 +9,11 @@ WORK_DIR="${ROOT_DIR}/.lambda_build"
 rm -rf "$WORK_DIR"
 mkdir -p "$OUT_DIR" "$WORK_DIR/layer/python" "$WORK_DIR/trigger" "$WORK_DIR/api" "$WORK_DIR/ingest" "$WORK_DIR/report"
 
-echo "[build_lambda] 1/4 Building tiny ingest_trigger.zip"
+echo "[build_lambda] 1/4 Building ingest_trigger.zip"
 cp "${ROOT_DIR}/lambda/ingest_trigger/handler.py" "$WORK_DIR/trigger/handler.py"
 (cd "$WORK_DIR/trigger" && zip -q -r "${OUT_DIR}/ingest_trigger.zip" .)
 
-echo "[build_lambda] 2/4 Installing lean arm64 dependencies into shared deps_layer.zip"
+echo "[build_lambda] 2/4 Installing arm64 manylinux2014_aarch64 wheels into deps_layer.zip"
 pip install \
   --quiet \
   --platform manylinux2014_aarch64 \
@@ -46,9 +46,9 @@ pip install \
   "networkx>=3.3" \
   "google-genai>=0.5.0"
 
-# Strip caches/tests to minimize layer footprint well below 250 MB unzipped limit.
-find "$WORK_DIR/layer/python" -type d -name "__pycache__" -prune -exec rm -rf {} +
-find "$WORK_DIR/layer/python" -type d -name "*.dist-info" -prune -exec rm -rf {} +
+# Prune caches, dist-info, and test directories to minimize layer size.
+find "$WORK_DIR/layer/python" -type d \( -name "__pycache__" -o -name "*.dist-info" -o -name "tests" -o -name "test" \) -prune -exec rm -rf {} +
+find "$WORK_DIR/layer/python" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
 (cd "$WORK_DIR/layer" && zip -q -r "${OUT_DIR}/deps_layer.zip" .)
 
 echo "[build_lambda] 3/4 Building API Lambda zip"
@@ -66,6 +66,38 @@ cp -R "${ROOT_DIR}/backend/app" "$WORK_DIR/report/app"
 cp "${ROOT_DIR}/lambda/report_worker/handler.py" "$WORK_DIR/report/handler.py"
 find "$WORK_DIR/report" -type d -name "__pycache__" -prune -exec rm -rf {} +
 (cd "$WORK_DIR/report" && zip -q -r "${OUT_DIR}/report_worker.zip" .)
+
+echo "[build_lambda] Checking zipped and unzipped AWS Lambda size limits..."
+python - "$OUT_DIR" "$WORK_DIR" <<'PY'
+import pathlib, sys, zipfile
+
+out_dir = pathlib.Path(sys.argv[1])
+MAX_ZIP_S3 = 69 * 1024 * 1024       # AWS S3 zip upload ceiling (~70 MB)
+MAX_DIRECT_ZIP = 50 * 1024 * 1024   # AWS direct filename upload ceiling (50 MB)
+MAX_UNZIPPED = 250 * 1024 * 1024    # AWS function + all layers unpacked ceiling (250 MB)
+
+sizes = {}
+for name in ["deps_layer.zip", "api.zip", "ingest_trigger.zip", "ingest_worker.zip", "report_worker.zip"]:
+    p = out_dir / name
+    z_bytes = p.stat().st_size
+    with zipfile.ZipFile(p) as zf:
+        u_bytes = sum(i.file_size for i in zf.infolist())
+    sizes[name] = (z_bytes, u_bytes)
+    print(f"  {name:20s}: zip={z_bytes / (1024*1024):6.2f} MB  unzipped={u_bytes / (1024*1024):6.2f} MB")
+    if z_bytes > MAX_ZIP_S3:
+        raise SystemExit(f"ERROR: {name} zipped size exceeds AWS 70 MB S3 limit ({z_bytes} bytes)")
+
+layer_u = sizes["deps_layer.zip"][1]
+for fn_zip in ["api.zip", "ingest_worker.zip", "report_worker.zip"]:
+    combined_u = layer_u + sizes[fn_zip][1]
+    print(f"  combined unpacked (deps_layer + {fn_zip}): {combined_u / (1024*1024):.2f} MB / 250.00 MB")
+    if combined_u > MAX_UNZIPPED:
+        raise SystemExit(f"ERROR: deps_layer + {fn_zip} unpacked exceeds 250 MB limit ({combined_u} bytes)")
+    if sizes[fn_zip][0] > MAX_DIRECT_ZIP:
+        print(f"  NOTE: {fn_zip} exceeds 50 MB direct upload threshold; deploy via S3 artifacts_bucket")
+if sizes["deps_layer.zip"][0] > MAX_DIRECT_ZIP:
+    print("  NOTE: deps_layer.zip exceeds 50 MB direct upload threshold; deploy via S3 artifacts_bucket")
+PY
 
 rm -rf "$WORK_DIR"
 ls -lh "$OUT_DIR"

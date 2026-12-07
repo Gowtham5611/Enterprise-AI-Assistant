@@ -69,8 +69,9 @@ data "aws_iam_policy_document" "github_oidc_assume" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_repo}:ref:refs/heads/main",
         "repo:${var.github_repo}:environment:production",
+        "repo:${var.github_repo}:ref:refs/tags/v*",
+        "repo:${var.github_repo}:ref:refs/heads/main",
       ]
     }
   }
@@ -127,10 +128,12 @@ resource "aws_iam_role_policy" "github_deploy_policy" {
           "iam:ListInstanceProfilesForRole",
           "iam:CreateRole",
           "iam:DeleteRole",
+          "iam:UpdateAssumeRolePolicy",
           "iam:PutRolePolicy",
           "iam:DeleteRolePolicy",
           "iam:PassRole",
-          "iam:TagRole"
+          "iam:TagRole",
+          "iam:UntagRole"
         ]
         Resource = "arn:aws:iam::${local.account_id}:role/${local.name_prefix}-*"
       }
