@@ -1,4 +1,4 @@
-name: Deploy Serverless AWS
+﻿name: Deploy Serverless AWS
 
 on:
   workflow_dispatch:
@@ -16,7 +16,6 @@ permissions:
 
 jobs:
   deploy:
-    if: ${{ vars.AWS_DEPLOY_ROLE_ARN != '' && vars.TF_STATE_BUCKET != '' }}
     runs-on: ubuntu-latest
     environment: production
     steps:
