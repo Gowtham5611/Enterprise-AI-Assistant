@@ -1,0 +1,110 @@
+name: Deploy Serverless AWS
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+env:
+  GIT_DEFAULT_HASH: sha256
+  AWS_REGION: ap-south-1
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    if: ${{ vars.AWS_DEPLOY_ROLE_ARN != '' && vars.TF_STATE_BUCKET != '' }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build arm64 Lambda zip artifacts
+        run: |
+          chmod +x scripts/build_lambda.sh
+          ./scripts/build_lambda.sh
+
+      - name: Build static frontend (Next.js export)
+        env:
+          NEXT_OUTPUT: export
+          NEXT_PUBLIC_API_URL: /api/v1
+        run: |
+          cd frontend
+          npm ci || npm install
+          npm run build
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform init, plan & resource policy check
+        run: |
+          cd infra/terraform
+          terraform fmt -check
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=enterprise-rag/prod/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+          terraform validate
+          terraform plan -input=false -out=plan.out \
+            -var="alert_email=${{ vars.ALERT_EMAIL }}" \
+            -var="github_repo=${{ github.repository }}"
+          terraform show -json plan.out > plan.json
+          python ../../scripts/resource_policy_check.py plan.json --tf-dir .
+
+      - name: Terraform apply
+        id: tf
+        run: |
+          cd infra/terraform
+          terraform apply -input=false -auto-approve plan.out
+          echo "bucket=$(terraform output -raw s3_bucket_name)" >> "$GITHUB_OUTPUT"
+          echo "cf_id=$(terraform output -raw cloudfront_distribution_id)" >> "$GITHUB_OUTPUT"
+          echo "cf_url=$(terraform output -raw cloudfront_url)" >> "$GITHUB_OUTPUT"
+
+      - name: Sync static frontend to S3 site/
+        run: |
+          aws s3 sync frontend/out "s3://${{ steps.tf.outputs.bucket }}/site/" \
+            --delete \
+            --exclude "*.html" \
+            --cache-control "public,max-age=31536000,immutable"
+          aws s3 sync frontend/out "s3://${{ steps.tf.outputs.bucket }}/site/" \
+            --exclude "*" \
+            --include "*.html" \
+            --cache-control "no-cache,no-store,must-revalidate"
+
+      - name: Invalidate CloudFront entry documents
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ steps.tf.outputs.cf_id }}" \
+            --paths "/index.html" "/404.html"
+
+      - name: Run deployment smoke test
+        if: ${{ vars.SMOKE_TEST_EMAIL != '' && secrets.SMOKE_TEST_PASSWORD != '' }}
+        env:
+          SMOKE_TEST_EMAIL: ${{ vars.SMOKE_TEST_EMAIL }}
+          SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
+        run: |
+          python scripts/smoke_test.py --base-url "${{ steps.tf.outputs.cf_url }}"
+
+      - name: Basic CloudFront health smoke test
+        if: ${{ vars.SMOKE_TEST_EMAIL == '' }}
+        run: |
+          curl -sf "${{ steps.tf.outputs.cf_url }}/api/health"
+          curl -sf "${{ steps.tf.outputs.cf_url }}/api/ready"

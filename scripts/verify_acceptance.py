@@ -46,7 +46,7 @@ UNANSWERABLE_QUESTIONS = [
     "What is the company's Mars colonization budget for 2035?",
     "Who won the 1998 FIFA World Cup according to our policies?",
     "What is the Wi-Fi password for the Tokyo submarine base?",
-    "How many free espresso pods does the Antarctica office get?",
+    "How many espresso pods does the Antarctica office get?",
     "What is the CEO's personal dog's name?",
     "Which cryptocurrency did the company launch in 2019?",
     "What is the exact GPS coordinate of the secret vault?",

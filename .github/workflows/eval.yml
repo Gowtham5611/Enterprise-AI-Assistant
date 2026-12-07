@@ -1,0 +1,38 @@
+name: RAGAS Smoke Evaluation
+
+on:
+  schedule:
+    - cron: "0 6 * * 0" # Weekly Sunday 06:00 UTC on GitHub runner
+  workflow_dispatch:
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  ragas-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        run: |
+          cd backend
+          pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run RAGAS evaluation
+        run: |
+          cd backend
+          python -c "import sys; sys.path.insert(0, '..'); from scripts.seed import build_golden_set; build_golden_set()"
+          python training/evaluate.py --no-db > ragas_report.json
+          cat ragas_report.json
+
+      - name: Upload evaluation artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ragas-eval-report
+          path: backend/ragas_report.json

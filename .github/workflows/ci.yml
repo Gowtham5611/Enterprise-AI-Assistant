@@ -25,7 +25,7 @@ jobs:
       - name: Ruff lint
         run: |
           cd backend
-          ruff check app tests training ../scripts
+          ruff check app tests training ../scripts ../lambda
       - name: Pytest with coverage
         env:
           ALLOW_LOCAL_FALLBACKS: "true"
@@ -54,7 +54,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install & test frontend
+      - name: Install & test frontend (static export)
+        env:
+          NEXT_OUTPUT: export
+          NEXT_PUBLIC_API_URL: /api/v1
         run: |
           cd frontend
           npm ci || npm install
@@ -67,6 +70,40 @@ jobs:
         run: |
           cd frontend
           npm audit --audit-level=high
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Terraform format check
+        run: terraform fmt -check -recursive infra/
+      - name: Validate infra/bootstrap
+        run: |
+          cd infra/bootstrap
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: Validate infra/terraform
+        run: |
+          cd infra/terraform
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: Resource policy check
+        run: |
+          python scripts/resource_policy_check.py --tf-dir infra/terraform
+          python scripts/resource_policy_check.py --tf-dir infra/bootstrap
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker-build:
     runs-on: ubuntu-latest

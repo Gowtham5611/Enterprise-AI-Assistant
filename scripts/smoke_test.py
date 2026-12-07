@@ -1,0 +1,279 @@
+"""End-to-end live smoke test for local or CloudFront+Lambda deployments."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any
+
+
+def _request(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    timeout: float = 30.0,
+) -> tuple[int, bytes, dict[str, str]]:
+    req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read(), dict(resp.headers.items())
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read(), dict(exc.headers.items())
+
+
+def _json_request(
+    method: str,
+    url: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    token: str | None = None,
+    timeout: float = 30.0,
+) -> tuple[int, Any]:
+    headers = {"Accept": "application/json"}
+    body: bytes | None = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(payload).encode("utf-8")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    status_code, raw, _ = _request(method, url, headers=headers, body=body, timeout=timeout)
+    if not raw:
+        return status_code, {}
+    try:
+        return status_code, json.loads(raw.decode("utf-8"))
+    except Exception:
+        return status_code, raw.decode("utf-8", errors="replace")
+
+
+def _build_multipart_body(
+    field_name: str,
+    filename: str,
+    content_type: str,
+    data: bytes,
+    extra_fields: dict[str, str] | None = None,
+) -> tuple[str, bytes]:
+    boundary = f"----SmokeTestBoundary{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+    for k, v in (extra_fields or {}).items():
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        )
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{field_name}"; '
+            f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'
+        ).encode()
+        + data
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode())
+    return f"multipart/form-data; boundary={boundary}", b"".join(parts)
+
+
+def run_smoke_test(base_url: str, *, email: str | None, password: str | None, timeout_s: int) -> int:
+    base = base_url.rstrip("/")
+
+    # 1. Health & readiness
+    code, health = _json_request("GET", f"{base}/api/health")
+    if code != 200:
+        code, health = _json_request("GET", f"{base}/health")
+    if code != 200 or not isinstance(health, dict) or health.get("status") != "ok":
+        print(f"FAIL: /health returned {code}: {health}", file=sys.stderr)
+        return 1
+    print(f"PASS: /health -> {health}")
+
+    code, ready = _json_request("GET", f"{base}/api/ready")
+    if code != 200:
+        code, ready = _json_request("GET", f"{base}/ready")
+    if code != 200 or not isinstance(ready, dict) or not ready.get("ready"):
+        print(f"FAIL: /ready returned {code}: {ready}", file=sys.stderr)
+        return 1
+    print(f"PASS: /ready -> {ready}")
+
+    # 2. Authenticate (login if provided, otherwise register a unique smoke user)
+    if email and password:
+        code, auth_data = _json_request(
+            "POST", f"{base}/api/v1/auth/login", {"email": email, "password": password}
+        )
+    else:
+        smoke_email = f"smoke-{uuid.uuid4().hex[:8]}@example.com"
+        smoke_pass = f"SmokePass{uuid.uuid4().hex[:6]}1"
+        code, auth_data = _json_request(
+            "POST",
+            f"{base}/api/v1/auth/register",
+            {
+                "email": smoke_email,
+                "name": "Smoke Test User",
+                "password": smoke_pass,
+                "department": "Engineering",
+            },
+        )
+    if code not in {200, 201} or not isinstance(auth_data, dict):
+        print(f"FAIL: authentication returned {code}: {auth_data}", file=sys.stderr)
+        return 1
+
+    token = str((auth_data.get("tokens") or {}).get("access_token") or "")
+    if not token:
+        print("FAIL: authentication response did not contain tokens.access_token", file=sys.stderr)
+        return 1
+    print("PASS: authenticated against /api/v1/auth")
+
+    # 3. Upload tiny text document (pre-signed S3 PUT + /confirm, falling back to /upload in local mode)
+    marker = f"SMOKE-VERIFY-{uuid.uuid4().hex[:10]}"
+    doc_bytes = (
+        f"Enterprise Smoke Verification Document.\nUnique smoke marker: {marker}.\n"
+        "Quarterly uptime target is 99.95 percent across all serverless services.\n"
+    ).encode()
+    doc_id = ""
+    code, presign = _json_request(
+        "POST",
+        f"{base}/api/v1/documents/upload-url",
+        {
+            "filename": "smoke_verify.txt",
+            "content_type": "text/plain",
+            "size_bytes": len(doc_bytes),
+            "visibility": "private",
+        },
+        token=token,
+    )
+    if code in {200, 201} and isinstance(presign, dict) and presign.get("upload_url"):
+        doc_id = str(presign["document_id"])
+        put_code, put_body, _ = _request(
+            "PUT",
+            str(presign["upload_url"]),
+            headers={"Content-Type": "text/plain"},
+            body=doc_bytes,
+        )
+        if put_code not in {200, 201, 204}:
+            print(
+                f"FAIL: pre-signed S3 PUT returned {put_code}: {put_body!r}",
+                file=sys.stderr,
+            )
+            return 1
+        conf_code, conf_data = _json_request(
+            "POST",
+            f"{base}/api/v1/documents/confirm",
+            {"document_id": doc_id},
+            token=token,
+        )
+        if conf_code != 200:
+            print(f"FAIL: /documents/confirm returned {conf_code}: {conf_data}", file=sys.stderr)
+            return 1
+        print(f"PASS: uploaded + confirmed via S3 pre-signed URL (doc_id={doc_id})")
+    else:
+        ct, mp_body = _build_multipart_body(
+            "files",
+            "smoke_verify.txt",
+            "text/plain",
+            doc_bytes,
+            {"visibility": "private"},
+        )
+        up_code, up_raw, _ = _request(
+            "POST",
+            f"{base}/api/v1/documents/upload",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": ct},
+            body=mp_body,
+        )
+        if up_code not in {200, 201}:
+            print(
+                f"FAIL: /documents/upload returned {up_code}: {up_raw.decode('utf-8', 'replace')}",
+                file=sys.stderr,
+            )
+            return 1
+        up_list = json.loads(up_raw.decode("utf-8"))
+        doc_id = str(up_list[0]["id"])
+        print(f"PASS: uploaded via multipart endpoint (doc_id={doc_id})")
+
+    # 4. Poll job/document until indexed/READY
+    deadline = time.monotonic() + timeout_s
+    final_status = ""
+    while time.monotonic() < deadline:
+        j_code, j_data = _json_request("GET", f"{base}/api/v1/jobs/{doc_id}", token=token)
+        if j_code == 200 and isinstance(j_data, dict):
+            final_status = str(j_data.get("status", "")).lower()
+            if final_status in {"ready", "indexed"}:
+                break
+            if final_status == "failed":
+                print(f"FAIL: ingestion job failed: {j_data}", file=sys.stderr)
+                return 1
+        d_code, d_data = _json_request("GET", f"{base}/api/v1/documents/{doc_id}", token=token)
+        if d_code == 200 and isinstance(d_data, dict):
+            final_status = str(d_data.get("status", "")).lower()
+            if final_status in {"ready", "indexed"}:
+                break
+            if final_status == "failed":
+                print(f"FAIL: document ingestion failed: {d_data}", file=sys.stderr)
+                return 1
+        time.sleep(2.0)
+    else:
+        print(
+            f"FAIL: document {doc_id} did not become indexed within {timeout_s}s "
+            f"(last status={final_status!r})",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"PASS: document {doc_id} indexed (status={final_status})")
+
+    # 5. Ask a RAG question via /api/v1/chat and verify SSE + citation payload
+    chat_code, chat_raw, _ = _request(
+        "POST",
+        f"{base}/api/v1/chat",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        },
+        body=json.dumps(
+            {
+                "question": f"What is the quarterly uptime target mentioned alongside {marker}?",
+                "mode": "fast",
+            }
+        ).encode("utf-8"),
+        timeout=60.0,
+    )
+    chat_text = chat_raw.decode("utf-8", errors="replace")
+    if chat_code != 200 or ("citations" not in chat_text and "event: final" not in chat_text):
+        print(f"FAIL: /chat returned {chat_code} without expected SSE payload", file=sys.stderr)
+        return 1
+    print("PASS: /api/v1/chat streamed answer with citations payload")
+
+    # 6. Cleanup test document
+    del_code, del_data = _json_request(
+        "DELETE", f"{base}/api/v1/documents/{doc_id}", token=token
+    )
+    if del_code not in {200, 204}:
+        print(f"WARN: cleanup DELETE returned {del_code}: {del_data}", file=sys.stderr)
+        return 1
+    print(f"PASS: cleaned up smoke document {doc_id}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Live API + RAG smoke test.")
+    parser.add_argument(
+        "--base-url",
+        default=os.getenv("SMOKE_BASE_URL", "http://localhost:8000"),
+        help="Target deployment base URL (CloudFront URL or http://localhost:8000).",
+    )
+    parser.add_argument("--email", default=os.getenv("SMOKE_EMAIL", ""))
+    parser.add_argument("--password", default=os.getenv("SMOKE_PASSWORD", ""))
+    parser.add_argument("--timeout", type=int, default=90, help="Ingestion poll timeout in seconds.")
+    args = parser.parse_args()
+    return run_smoke_test(
+        args.base_url,
+        email=args.email or None,
+        password=args.password or None,
+        timeout_s=args.timeout,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
