@@ -51,13 +51,53 @@ async def health_check(
     except Exception:
         redis_ok = False
 
-    status_str = "healthy" if (db_ok and redis_ok) else "degraded"
+    cache_mode = get_settings().active_cache_backend
+    status_str = (
+        "healthy" if (db_ok and (redis_ok or cache_mode == "dynamodb")) else "degraded"
+    )
     return {
         "status": status_str,
         "checks": {
             "database": "ok" if db_ok else "error",
-            "redis": "ok" if redis_ok else "error",
+            "redis": "ok" if redis_ok else ("dynamodb" if cache_mode == "dynamodb" else "error"),
         },
+    }
+
+
+@router.get("/ready")
+async def readiness_check(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    redis_client: Any = Depends(get_redis),
+) -> dict[str, Any]:
+    """Readiness probe verifying DB and configured cache/storage backend."""
+    settings = get_settings()
+    db_ok = False
+    try:
+        await db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    cache_ok = settings.active_cache_backend == "dynamodb"
+    if not cache_ok and redis_client is not None:
+        try:
+            await redis_client.ping()
+            cache_ok = True
+        except Exception:
+            cache_ok = False
+
+    ready = db_ok and (cache_ok or settings.ALLOW_LOCAL_FALLBACKS or settings.is_aws_mode)
+    if not ready:
+        response.status_code = 503
+    return {
+        "ready": ready,
+        "deploy_mode": settings.DEPLOY_MODE,
+        "storage_backend": settings.active_storage_backend,
+        "queue_backend": settings.active_queue_backend,
+        "cache_backend": settings.active_cache_backend,
+        "database": "ok" if db_ok else "error",
+        "cache": "ok" if cache_ok else "degraded",
     }
 
 

@@ -62,3 +62,34 @@ class DocumentPageOut(BaseModel):
     page: int
     section_title: str | None = None
     text: str
+
+
+class PresignedUploadRequest(BaseModel):
+    """Request a short-lived S3 pre-signed PUT URL for direct upload."""
+
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(default="application/pdf", max_length=255)
+    size_bytes: int = Field(gt=0)
+    visibility: VisibilityType = "private"
+    department: str | None = None
+    folder: str = "/"
+    tags: list[str] = Field(default_factory=list)
+    allowed_roles: list[str] = Field(default_factory=list)
+
+
+class PresignedUploadResponse(BaseModel):
+    """Pre-signed S3 upload instructions and created document ID."""
+
+    document_id: uuid.UUID
+    upload_url: str
+    storage_key: str
+    expires_in: int
+    max_bytes: int
+    storage_backend: str
+
+
+class ConfirmUploadRequest(BaseModel):
+    """Confirm completion of a direct S3 upload."""
+
+    document_id: uuid.UUID
+

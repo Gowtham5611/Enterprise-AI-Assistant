@@ -19,9 +19,12 @@ from app.db.models import AuditLog, Document, DocumentAccess, User
 from app.deps import get_current_user, get_db, get_redis, rate_limit_user
 from app.schemas.common import MessageResponse, PaginatedResponse
 from app.schemas.document import (
+    ConfirmUploadRequest,
     DocumentOut,
     DocumentPageOut,
     DocumentUpdateRequest,
+    PresignedUploadRequest,
+    PresignedUploadResponse,
     VisibilityType,
 )
 from app.services import storage
@@ -212,7 +215,7 @@ async def upload_documents(
             _ensure_worker_ready()
 
         doc_id = uuid.uuid4()
-        storage_key = f"{current_user.id}/{doc_id}/{safe_name}"
+        storage_key = f"uploads/{current_user.id}/{doc_id}/{safe_name}"
         mime = upload.content_type or "application/octet-stream"
         storage.upload_bytes(storage_key, data, mime)
 
@@ -278,19 +281,22 @@ async def upload_documents(
         created_docs.append(doc)
 
     await db.commit()
-    for doc in docs_to_enqueue:
-        try:
-            _enqueue_ingestion(doc.id)
-        except Exception as exc:
-            doc.status = "failed"
-            doc.stage = "failed"
-            doc.error = f"Failed to enqueue ingestion: {exc}"
-            await db.commit()
-            raise AppError(
-                doc.error,
-                code="WORKER_UNAVAILABLE",
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            ) from exc
+    if not (
+        settings.active_storage_backend == "s3" and settings.active_queue_backend == "sqs"
+    ):
+        for doc in docs_to_enqueue:
+            try:
+                _enqueue_ingestion(doc.id)
+            except Exception as exc:
+                doc.status = "failed"
+                doc.stage = "failed"
+                doc.error = f"Failed to enqueue ingestion: {exc}"
+                await db.commit()
+                raise AppError(
+                    doc.error,
+                    code="WORKER_UNAVAILABLE",
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                ) from exc
 
     from app.services.retrieval.cache import invalidate_semantic_cache
 
@@ -302,6 +308,203 @@ async def upload_documents(
         loaded = await _get_doc_or_404(db, doc.id)
         reloaded.append(_doc_to_out(loaded))
     return reloaded
+
+
+@router.post(
+    "/upload-url",
+    response_model=PresignedUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_user)],
+)
+async def create_presigned_upload_url(
+    payload: PresignedUploadRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PresignedUploadResponse:
+    """Create pending document metadata and return a 5-min pre-signed S3 PUT URL."""
+    from app.services.job_store import get_job_store
+    from app.storage import PRESIGNED_ALLOWED_EXTENSIONS, get_storage_backend
+
+    settings = get_settings()
+    safe_name = sanitize_filename(payload.filename)
+    ext = Path(safe_name).suffix.lower()
+    if ext not in PRESIGNED_ALLOWED_EXTENSIONS:
+        allowed = ", ".join(sorted(PRESIGNED_ALLOWED_EXTENSIONS))
+        raise AppError(
+            f"Unsupported file type '{ext}' for direct upload. Allowed: {allowed}",
+            code="UNSUPPORTED_FILE_TYPE",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    max_mb = (
+        settings.CLOUD_UPLOAD_MAX_SIZE_MB if settings.is_aws_mode else settings.UPLOAD_MAX_SIZE_MB
+    )
+    max_bytes = max_mb * 1024 * 1024
+    if payload.size_bytes > max_bytes:
+        raise AppError(
+            f"File '{safe_name}' exceeds {max_mb} MB limit",
+            code="FILE_TOO_LARGE",
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        )
+
+    if settings.is_aws_mode:
+        user_count = (
+            await db.execute(
+                select(func.count(Document.id)).where(Document.owner_id == current_user.id)
+            )
+        ).scalar_one()
+        if int(user_count or 0) >= settings.MAX_DOCS_PER_USER_CLOUD:
+            raise AppError(
+                f"Per-user document cap ({settings.MAX_DOCS_PER_USER_CLOUD}) reached",
+                code="DOCUMENT_CAP_EXCEEDED",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+    storage_backend = get_storage_backend()
+    doc_id = uuid.uuid4()
+    storage_key = f"uploads/{current_user.id}/{doc_id}/{safe_name}"
+    try:
+        upload_url = storage_backend.generate_presigned_put_url(
+            key=storage_key,
+            content_type=payload.content_type or "application/octet-stream",
+            max_bytes=max_bytes,
+            expires_in=settings.PRESIGNED_URL_TTL_SECONDS,
+        )
+    except NotImplementedError as exc:
+        raise AppError(
+            str(exc),
+            code="PRESIGNED_UPLOAD_UNSUPPORTED",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+
+    target_dept = (payload.department or current_user.department).strip()
+    doc = Document(
+        id=doc_id,
+        owner_id=current_user.id,
+        filename=safe_name,
+        mime=payload.content_type or "application/octet-stream",
+        size=payload.size_bytes,
+        status="pending_upload",
+        stage="pending_upload",
+        progress_percent=0,
+        visibility=payload.visibility,
+        department=target_dept,
+        tags=[t.strip() for t in payload.tags if t.strip()],
+        folder=payload.folder.strip() or "/",
+        storage_key=storage_key,
+    )
+    db.add(doc)
+    await db.flush()
+    if payload.visibility == "custom_roles":
+        for role_name in payload.allowed_roles:
+            if role_name.strip():
+                db.add(DocumentAccess(document_id=doc.id, role=role_name.strip()))
+
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="document.presign",
+            resource_type="document",
+            resource_id=str(doc.id),
+            details={"filename": safe_name, "storage_key": storage_key, "size": payload.size_bytes},
+            ip_address=get_client_ip(request),
+        )
+    )
+    await db.commit()
+    await get_job_store().put_job(
+        {
+            "job_id": str(doc.id),
+            "owner_id": str(current_user.id),
+            "job_type": "ingest",
+            "status": "PENDING_UPLOAD",
+            "stage": "pending_upload",
+            "progress_percent": 0,
+            "document_id": str(doc.id),
+        }
+    )
+    return PresignedUploadResponse(
+        document_id=doc.id,
+        upload_url=upload_url,
+        storage_key=storage_key,
+        expires_in=settings.PRESIGNED_URL_TTL_SECONDS,
+        max_bytes=max_bytes,
+        storage_backend=settings.active_storage_backend,
+    )
+
+
+@router.post(
+    "/confirm",
+    response_model=DocumentOut,
+    dependencies=[Depends(rate_limit_user)],
+)
+async def confirm_presigned_upload(
+    payload: ConfirmUploadRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    redis_client: object = Depends(get_redis),
+) -> DocumentOut:
+    """Verify uploaded S3 object exists and mark document QUEUED for ingestion."""
+    from app.services.job_store import get_job_store
+    from app.services.retrieval.cache import invalidate_semantic_cache
+    from app.storage import get_storage_backend
+
+    settings = get_settings()
+    doc = await _get_doc_or_404(db, payload.document_id)
+    if doc.owner_id != current_user.id and current_user.role != "admin":
+        raise ForbiddenError("Only the document owner or admin can confirm this upload")
+
+    try:
+        meta = get_storage_backend().head_object(doc.storage_key)
+    except Exception as exc:
+        raise AppError(
+            f"Uploaded object not found in storage: {exc}",
+            code="UPLOAD_OBJECT_MISSING",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        ) from exc
+
+    obj_size = int(meta.get("size", 0) or 0)
+    max_mb = (
+        settings.CLOUD_UPLOAD_MAX_SIZE_MB if settings.is_aws_mode else settings.UPLOAD_MAX_SIZE_MB
+    )
+    if obj_size <= 0 or obj_size > max_mb * 1024 * 1024:
+        raise AppError(
+            f"Uploaded file size ({obj_size} bytes) is invalid or exceeds {max_mb} MB limit",
+            code="INVALID_UPLOAD_SIZE",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    doc.size = obj_size
+    if doc.status == "pending_upload":
+        doc.status = "queued"
+        doc.stage = "queued"
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="document.upload_confirm",
+            resource_type="document",
+            resource_id=str(doc.id),
+            details={"storage_key": doc.storage_key, "size": obj_size},
+            ip_address=get_client_ip(request),
+        )
+    )
+    await db.commit()
+    await get_job_store().update_job(
+        str(doc.id),
+        status="QUEUED",
+        stage="queued",
+        progress_percent=0,
+    )
+    await invalidate_semantic_cache(redis_client)
+
+    # In S3 + SQS mode, S3 ObjectCreated -> Lambda ingest_trigger enqueues SQS cleanly.
+    if settings.active_queue_backend != "sqs":
+        _ensure_worker_ready()
+        _enqueue_ingestion(doc.id)
+
+    loaded = await _get_doc_or_404(db, doc.id)
+    return _doc_to_out(loaded)
 
 
 @router.get("", response_model=PaginatedResponse[DocumentOut])

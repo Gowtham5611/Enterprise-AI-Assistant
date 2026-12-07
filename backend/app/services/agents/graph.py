@@ -196,16 +196,26 @@ async def execute_agent_run(
     *,
     document_ids: list[uuid.UUID] | None = None,
     agent_type: str = "supervisor",
+    run_id: uuid.UUID | None = None,
 ) -> AgentRun:
     """Execute the LangGraph workflow synchronously (non-streaming) and persist AgentRun."""
-    run = AgentRun(
-        user_id=user.id,
-        agent_type=agent_type,
-        task=task,
-        status="running",
-        steps=[],
-    )
-    db.add(run)
+    from sqlalchemy import select
+
+    run: AgentRun | None = None
+    if run_id is not None:
+        run = (await db.execute(select(AgentRun).where(AgentRun.id == run_id))).scalar_one_or_none()
+    if run is None:
+        run = AgentRun(
+            id=run_id or uuid.uuid4(),
+            user_id=user.id,
+            agent_type=agent_type,
+            task=task,
+            status="running",
+            steps=[],
+        )
+        db.add(run)
+    else:
+        run.status = "running"
     await db.commit()
     await db.refresh(run)
 

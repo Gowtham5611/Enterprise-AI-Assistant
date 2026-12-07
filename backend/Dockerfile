@@ -8,7 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY backend/pyproject.toml /build/pyproject.toml
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip wheel --no-cache-dir --wheel-dir /wheels .
+    pip wheel --no-cache-dir --no-deps --wheel-dir /wheels --index-url https://download.pytorch.org/whl/cpu torch && \
+    python -c "import glob, os, urllib.parse; w=glob.glob('/wheels/torch-*.whl')[0]; v=urllib.parse.unquote(os.path.basename(w).split('-')[1]); open('/tmp/torch-constraint.txt','w').write(f'torch=={v}\n')" && \
+    pip wheel --no-cache-dir --wheel-dir /wheels --find-links /wheels -c /tmp/torch-constraint.txt .
 
 FROM python:3.11-slim AS runtime
 
@@ -21,7 +23,7 @@ RUN useradd -m -u 10001 appuser
 WORKDIR /app
 
 COPY --from=builder /wheels /wheels
-RUN pip install --no-cache-dir /wheels/* && rm -rf /wheels
+RUN pip install --no-cache-dir --no-index --find-links=/wheels enterprise-ai-assistant-backend && rm -rf /wheels
 
 COPY backend/ /app/
 COPY scripts/ /app/scripts/

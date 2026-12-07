@@ -2,7 +2,10 @@ import { useAuthStore } from "@/store/auth";
 import type { ApiErrorPayload, AuthResponse, TokenResponse, User } from "@/types/api";
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+  process.env.NEXT_PUBLIC_API_URL ||
+  (typeof window !== "undefined" && window.location.hostname.endsWith(".cloudfront.net")
+    ? "/api/v1"
+    : "http://localhost:8000/api/v1");
 
 export class ApiClientError extends Error {
   status: number;
@@ -139,3 +142,80 @@ export const authApi = {
       body: JSON.stringify(payload),
     }),
 };
+
+export interface PresignedUploadResponse {
+  document_id: string;
+  upload_url: string;
+  storage_key: string;
+  expires_in: number;
+  max_bytes: number;
+  storage_backend: string;
+}
+
+export interface JobStatus {
+  job_id: string;
+  owner_id: string;
+  job_type: string;
+  status: string;
+  stage: string;
+  progress_percent: number;
+  document_id?: string | null;
+  result_key?: string | null;
+  download_url?: string | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+  updated_at?: string | null;
+}
+
+export const jobsApi = {
+  get: (jobId: string) => apiFetch<JobStatus>(`/jobs/${jobId}`),
+};
+
+export async function uploadDocumentWithPresignedFallback(
+  file: File,
+  opts: { visibility: string; folder: string; tags: string }
+): Promise<void> {
+  const tagList = opts.tags
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  try {
+    const presign = await apiFetch<PresignedUploadResponse>("/documents/upload-url", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: file.name,
+        content_type: file.type || "application/octet-stream",
+        size_bytes: file.size,
+        visibility: opts.visibility,
+        folder: opts.folder || "/",
+        tags: tagList,
+      }),
+    });
+    const putRes = await fetch(presign.upload_url, {
+      method: "PUT",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    });
+    if (!putRes.ok) {
+      throw new ApiClientError(putRes.status, "Direct S3 upload failed");
+    }
+    await apiFetch("/documents/confirm", {
+      method: "POST",
+      body: JSON.stringify({ document_id: presign.document_id }),
+    });
+    return;
+  } catch (err) {
+    if (err instanceof ApiClientError && err.code !== "PRESIGNED_UPLOAD_UNSUPPORTED") {
+      throw err;
+    }
+  }
+  const fd = new FormData();
+  fd.append("files", file);
+  fd.append("visibility", opts.visibility);
+  fd.append("folder", opts.folder || "/");
+  fd.append("tags", opts.tags);
+  await apiFetch("/documents/upload", {
+    method: "POST",
+    body: fd,
+  });
+}

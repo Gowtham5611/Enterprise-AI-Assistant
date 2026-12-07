@@ -204,30 +204,51 @@ def _ocr_pixmap(pix_bytes: bytes) -> str:
         return ""
 
 
+def _parse_pdf_pypdf(data: bytes, on_page: Any | None = None) -> list[tuple[int, str, list[str]]]:
+    """Lean PDF fallback using pure-Python `pypdf` (used inside slim AWS Lambda zip)."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    total = len(reader.pages)
+    out: list[tuple[int, str, list[str]]] = []
+    for idx, page in enumerate(reader.pages, start=1):
+        txt = (page.extract_text() or "").strip()
+        out.append((idx, txt, []))
+        if on_page is not None and (idx == 1 or idx % 10 == 0 or idx == total):
+            on_page(idx, total)
+    return out
+
+
 def parse_pdf(
     data: bytes,
     on_page: Any | None = None,
 ) -> list[ParsedPage]:
-    """Extract block-sorted text (two-column aware), tables, and parallel OCR for empty pages."""
+    """Extract block-sorted text, tables, and OCR locally; falls back to pypdf if fitz absent."""
     from concurrent.futures import ThreadPoolExecutor
-
-    import fitz
 
     raw_pages: list[tuple[int, str, list[str]]] = []
     ocr_targets: list[tuple[int, bytes]] = []
-    with fitz.open(stream=data, filetype="pdf") as doc:
-        total_pages = len(doc)
-        for idx, page in enumerate(doc, start=1):
-            blocks = page.get_text("blocks") or []
-            block_texts = _sort_blocks_reading_order(blocks, float(page.rect.width or 612.0))
-            text = "\n\n".join(block_texts).strip()
-            if len(text) < 15:
-                pix = page.get_pixmap(dpi=200)
-                ocr_targets.append((idx - 1, pix.tobytes("png")))
-            tables_md = _extract_tables_markdown(page)
-            raw_pages.append((idx, text, tables_md))
-            if on_page is not None and (idx == 1 or idx % 10 == 0 or idx == total_pages):
-                on_page(idx, total_pages)
+    try:
+        import fitz
+    except ImportError:
+        fitz = None  # type: ignore[assignment]
+
+    if fitz is None:
+        raw_pages = _parse_pdf_pypdf(data, on_page=on_page)
+    else:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            total_pages = len(doc)
+            for idx, page in enumerate(doc, start=1):
+                blocks = page.get_text("blocks") or []
+                block_texts = _sort_blocks_reading_order(blocks, float(page.rect.width or 612.0))
+                text = "\n\n".join(block_texts).strip()
+                if len(text) < 15:
+                    pix = page.get_pixmap(dpi=200)
+                    ocr_targets.append((idx - 1, pix.tobytes("png")))
+                tables_md = _extract_tables_markdown(page)
+                raw_pages.append((idx, text, tables_md))
+                if on_page is not None and (idx == 1 or idx % 10 == 0 or idx == total_pages):
+                    on_page(idx, total_pages)
 
     ocr_used_pages: set[int] = set()
     if ocr_targets:

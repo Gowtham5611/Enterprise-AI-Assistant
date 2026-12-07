@@ -22,10 +22,12 @@ _redis_client: Any = None
 
 
 async def get_redis_client() -> Any:
-    """Return a shared async Redis client."""
+    """Return a shared async Redis client (or None when CACHE_BACKEND=dynamodb)."""
     global _redis_client
+    settings = get_settings()
+    if settings.active_cache_backend == "dynamodb":
+        return None
     if _redis_client is None:
-        settings = get_settings()
         _redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     return _redis_client
 
@@ -69,6 +71,9 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None or not user.is_active:
         raise UnauthorizedError("User not found or inactive")
+    from app.core.logging import user_id_ctx
+
+    user_id_ctx.set(str(user.id))
     return user
 
 

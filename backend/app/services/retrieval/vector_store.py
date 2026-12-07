@@ -69,7 +69,11 @@ def get_qdrant_client() -> QdrantClient:
             local_path.mkdir(parents=True, exist_ok=True)
             _qdrant_client = QdrantClient(path=str(local_path))
         else:
-            _qdrant_client = QdrantClient(url=settings.QDRANT_URL, timeout=30.0)
+            _qdrant_client = QdrantClient(
+                url=settings.QDRANT_URL,
+                api_key=settings.QDRANT_API_KEY or None,
+                timeout=30.0,
+            )
     return _qdrant_client
 
 
@@ -179,9 +183,12 @@ async def upsert_document_chunks(
         for chunk, dense, (sp_idx, sp_val) in zip(
             batch_chunks, dense_vecs, sparse_vecs, strict=False
         ):
-            point_id = str(
-                uuid.uuid5(uuid.NAMESPACE_DNS, f"{chunk.document_id}:{chunk.chunk_index}")
+            id_seed = (
+                f"{doc_hash}:{chunk.chunk_index}"
+                if doc_hash
+                else f"{chunk.document_id}:{chunk.chunk_index}"
             )
+            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, id_seed))
             points.append(
                 PointStruct(
                     id=point_id,

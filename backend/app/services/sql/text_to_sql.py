@@ -10,7 +10,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import sqlglot
 from sqlglot import exp
 
@@ -61,6 +60,8 @@ def register_tabular_dataset(
     allowed_roles: list[str] | None = None,
 ) -> dict[str, Any]:
     """Load CSV or XLSX bytes into a dedicated SQLite table and store schema metadata."""
+    import pandas as pd
+
     ext = Path(filename).suffix.lower()
     if ext == ".csv":
         df = pd.read_csv(io.BytesIO(raw_bytes))

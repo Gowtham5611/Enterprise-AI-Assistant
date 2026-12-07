@@ -36,6 +36,48 @@ async def run_agent(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+    from app.config import get_settings
+
+    settings = get_settings()
+    if settings.active_queue_backend == "sqs" and settings.SQS_REPORT_QUEUE_URL:
+        from app.services.job_store import get_job_store
+        from app.services.queue_backend import get_queue_backend
+
+        run = AgentRun(
+            user_id=current_user.id,
+            agent_type="supervisor",
+            task=payload.task,
+            status="queued",
+            steps=[],
+        )
+        db.add(run)
+        await db.commit()
+        await db.refresh(run)
+        job_id = str(run.id)
+        await get_job_store().put_job(
+            {
+                "job_id": job_id,
+                "owner_id": str(current_user.id),
+                "job_type": "report",
+                "status": "QUEUED",
+                "stage": "queued",
+                "progress_percent": 0,
+            }
+        )
+        get_queue_backend().enqueue_report(
+            {
+                "job_id": job_id,
+                "run_id": job_id,
+                "user_id": str(current_user.id),
+                "task": payload.task,
+                "agent_type": "supervisor",
+                "document_ids": [str(d) for d in payload.document_ids],
+            }
+        )
+        out = AgentRunOut.model_validate(run)
+        out.job_id = job_id
+        return out
+
     run = await execute_agent_run(
         db,
         current_user,

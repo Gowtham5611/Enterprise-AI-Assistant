@@ -26,6 +26,7 @@ class AgentRunOut(BaseModel):
     steps: list[dict[str, Any]] = Field(default_factory=list)
     result: dict[str, Any] | None = None
     error: str | None = None
+    job_id: str | None = None
     created_at: datetime
     updated_at: datetime
 

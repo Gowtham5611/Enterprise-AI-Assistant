@@ -14,7 +14,12 @@ import { DocumentViewer } from "@/components/documents/document-viewer";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { API_BASE_URL, ApiClientError, apiFetch } from "@/lib/api";
+import {
+  API_BASE_URL,
+  ApiClientError,
+  apiFetch,
+  uploadDocumentWithPresignedFallback,
+} from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 
 interface PaginatedDocs {
@@ -63,7 +68,9 @@ export default function DocumentsPage() {
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? [];
       const hasPending = items.some((d) =>
-        ["queued", "parsing", "chunking", "embedding"].includes(d.status)
+        ["queued", "pending_upload", "processing", "parsing", "chunking", "embedding"].includes(
+          d.status.toLowerCase()
+        )
       );
       return hasPending ? 2500 : false;
     },
@@ -79,15 +86,13 @@ export default function DocumentsPage() {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
     try {
-      const fd = new FormData();
-      Array.from(fileList).forEach((f) => fd.append("files", f));
-      fd.append("visibility", visibility);
-      fd.append("folder", uploadFolder || "/");
-      fd.append("tags", uploadTags);
-      await apiFetch<DocumentItem[]>("/documents/upload", {
-        method: "POST",
-        body: fd,
-      });
+      for (const file of Array.from(fileList)) {
+        await uploadDocumentWithPresignedFallback(file, {
+          visibility,
+          folder: uploadFolder || "/",
+          tags: uploadTags,
+        });
+      }
       toast.success(`Uploaded ${fileList.length} file(s)`);
       queryClient.invalidateQueries({ queryKey: ["documents"] });
     } catch (err) {

@@ -28,8 +28,8 @@ INGESTION_DURATION = Histogram(
 )
 
 
-async def ingest_document(document_id: str) -> None:
-    """Run the full ingestion pipeline for a single document."""
+async def ingest_document(document_id: str, *, force: bool = False) -> None:
+    """Run the full ingestion pipeline for a single document (idempotent by content_hash)."""
     start = time.perf_counter()
     doc_uuid = uuid.UUID(document_id)
     factory = get_session_factory()
@@ -54,6 +54,11 @@ async def ingest_document(document_id: str) -> None:
 
             raw_bytes = storage.download_bytes(doc.storage_key)
             file_hash = hashlib.sha256(raw_bytes).hexdigest()
+            if not force and doc.status == "indexed" and doc.content_hash == file_hash:
+                logger.info(
+                    "ingest_idempotent_skip", document_id=document_id, content_hash=file_hash
+                )
+                return
             doc.content_hash = file_hash
 
             def _on_page(done: int, total: int) -> None:
@@ -240,6 +245,7 @@ async def ingest_document(document_id: str) -> None:
                 if (
                     doc.filename.lower().endswith(".pdf")
                     and not cfg.ALLOW_LOCAL_FALLBACKS
+                    and not cfg.is_aws_mode
                 ):
                     from app.services.ingestion.multimodal import extract_pdf_figure_chunks
 

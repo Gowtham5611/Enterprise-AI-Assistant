@@ -22,7 +22,7 @@ from app.api import (
 )
 from app.config import get_settings, validate_runtime_settings
 from app.core.errors import register_exception_handlers
-from app.core.logging import configure_logging, get_logger, request_id_ctx
+from app.core.logging import configure_logging, get_logger, request_id_ctx, user_id_ctx
 
 settings = get_settings()
 configure_logging(settings.LOG_LEVEL)
@@ -78,18 +78,20 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
 def create_app() -> FastAPI:
     """Construct and configure the FastAPI application."""
+    current_settings = get_settings()
+    hide_docs = current_settings.is_aws_mode or current_settings.ENVIRONMENT.lower() == "production"
     app = FastAPI(
-        title=settings.APP_NAME,
+        title=current_settings.APP_NAME,
         version="0.1.0",
-        docs_url="/docs",
-        redoc_url="/redoc",
-        openapi_url="/openapi.json",
+        docs_url=None if hide_docs else "/docs",
+        redoc_url=None if hide_docs else "/redoc",
+        openapi_url=None if hide_docs else "/openapi.json",
         lifespan=lifespan,
     )
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.CORS_ORIGINS,
+        allow_origins=current_settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
@@ -99,10 +101,12 @@ def create_app() -> FastAPI:
     async def request_context_middleware(request: Request, call_next: object) -> Response:
         req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
         token = request_id_ctx.set(req_id)
+        user_token = user_id_ctx.set(None)
         start = time.perf_counter()
         try:
             response: Response = await call_next(request)  # type: ignore[operator]
         finally:
+            user_id_ctx.reset(user_token)
             request_id_ctx.reset(token)
         elapsed = time.perf_counter() - start
         path = request.url.path
@@ -123,7 +127,10 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(app)
 
+    from app.api import jobs
+
     app.include_router(health.router)
+    app.include_router(health.router, prefix="/api")
     app.include_router(health.deep_router, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(users.router, prefix="/api/v1")
@@ -133,6 +140,7 @@ def create_app() -> FastAPI:
     app.include_router(feedback.router, prefix="/api/v1")
     app.include_router(agents.router, prefix="/api/v1")
     app.include_router(research.router, prefix="/api/v1")
+    app.include_router(jobs.router, prefix="/api/v1")
     app.include_router(admin.router, prefix="/api/v1")
 
     return app

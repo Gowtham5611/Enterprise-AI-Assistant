@@ -90,7 +90,9 @@ class OllamaProvider(LLMProvider):
 
 
 class OpenAIProvider(LLMProvider):
-    """OpenAI chat completions provider."""
+    """OpenAI chat completions provider (also base for OpenAI-compatible APIs like Groq)."""
+
+    endpoint_url: str = "https://api.openai.com/v1/chat/completions"
 
     def __init__(self, api_key: str, model: str) -> None:
         self.api_key = api_key
@@ -99,7 +101,7 @@ class OpenAIProvider(LLMProvider):
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         async with httpx.AsyncClient(timeout=90.0) as client:
             res = await client.post(
-                "https://api.openai.com/v1/chat/completions",
+                self.endpoint_url,
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={
                     "model": self.model_name,
@@ -120,7 +122,7 @@ class OpenAIProvider(LLMProvider):
             httpx.AsyncClient(timeout=90.0) as client,
             client.stream(
                 "POST",
-                "https://api.openai.com/v1/chat/completions",
+                self.endpoint_url,
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={
                     "model": self.model_name,
@@ -214,6 +216,12 @@ class GeminiProvider(LLMProvider):
             yield item
 
 
+class GroqProvider(OpenAIProvider):
+    """Groq fast inference provider via OpenAI-compatible API."""
+
+    endpoint_url: str = "https://api.groq.com/openai/v1/chat/completions"
+
+
 class MockLLMProvider(LLMProvider):
     """Deterministic context-grounded LLM used in unit tests and offline evaluation."""
 
@@ -263,18 +271,23 @@ class MockLLMProvider(LLMProvider):
 def get_llm_provider() -> LLMProvider:
     """Return the configured LLM provider; fail clearly if unavailable unless fallbacks enabled."""
     settings = get_settings()
-    if settings.LLM_PROVIDER == "mock":
+    kind = settings.active_llm_backend
+    if kind == "mock":
         if not settings.ALLOW_LOCAL_FALLBACKS:
             raise RuntimeError(
                 "LLM not available: start Ollama or set GEMINI_API_KEY "
                 "(LLM_PROVIDER=mock requires ALLOW_LOCAL_FALLBACKS=true)."
             )
         return MockLLMProvider()
-    if settings.LLM_PROVIDER == "openai":
+    if kind == "openai":
         if not settings.OPENAI_API_KEY:
             raise RuntimeError("LLM not available: LLM_PROVIDER=openai requires OPENAI_API_KEY.")
         return OpenAIProvider(settings.OPENAI_API_KEY, settings.OPENAI_MODEL)
-    if settings.LLM_PROVIDER == "gemini":
+    if kind == "groq":
+        if not settings.GROQ_API_KEY:
+            raise RuntimeError("LLM not available: LLM_BACKEND=groq requires GROQ_API_KEY.")
+        return GroqProvider(settings.GROQ_API_KEY, settings.GROQ_MODEL)
+    if kind == "gemini":
         if not settings.GEMINI_API_KEY:
             raise RuntimeError("LLM not available: LLM_PROVIDER=gemini requires GEMINI_API_KEY.")
         return GeminiProvider(settings.GEMINI_API_KEY, settings.GEMINI_MODEL)
@@ -284,8 +297,11 @@ def get_llm_provider() -> LLMProvider:
 def get_helper_llm_provider() -> LLMProvider:
     """Return fast helper LLM provider (rewrite, contextual chunking, graph extraction)."""
     settings = get_settings()
-    if settings.LLM_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
+    kind = settings.active_llm_backend
+    if kind == "gemini" and settings.GEMINI_API_KEY:
         return GeminiProvider(settings.GEMINI_API_KEY, settings.GEMINI_HELPER_MODEL)
+    if kind == "groq" and settings.GROQ_API_KEY:
+        return GroqProvider(settings.GROQ_API_KEY, settings.GROQ_MODEL)
     return get_llm_provider()
 
 

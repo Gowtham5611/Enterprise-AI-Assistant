@@ -163,7 +163,7 @@ def embed_query_cached(provider: EmbeddingProvider, text: str) -> list[float]:
 def get_embedding_provider(model_override: str | None = None) -> EmbeddingProvider:
     """Return a cached dense embedding provider based on settings or active model_version."""
     settings = get_settings()
-    provider_kind = settings.EMBEDDING_PROVIDER
+    provider_kind = settings.active_embedding_backend
     model_name = model_override or settings.EMBEDDING_MODEL
     cache_key = f"{provider_kind}:{model_name}"
 
@@ -174,6 +174,8 @@ def get_embedding_provider(model_override: str | None = None) -> EmbeddingProvid
     if provider_kind == "openai" and settings.OPENAI_API_KEY:
         provider = OpenAIEmbeddingProvider(settings.OPENAI_API_KEY)
     elif provider_kind == "gemini" and settings.GEMINI_API_KEY:
+        provider = GeminiEmbeddingProvider(settings.GEMINI_API_KEY)
+    elif settings.is_aws_mode and settings.GEMINI_API_KEY:
         provider = GeminiEmbeddingProvider(settings.GEMINI_API_KEY)
     else:
         try:
@@ -224,7 +226,7 @@ def encode_sparse_bm25(texts: list[str]) -> list[tuple[list[int], list[float]]]:
         return [(e.indices.tolist(), e.values.tolist()) for e in embeddings]
     except Exception as exc:
         settings = get_settings()
-        if not settings.ALLOW_LOCAL_FALLBACKS:
+        if not settings.ALLOW_LOCAL_FALLBACKS and not settings.is_aws_mode:
             raise RuntimeError(
                 f"Sparse BM25 model unavailable: {exc}. "
                 "Install fastembed or set ALLOW_LOCAL_FALLBACKS=true for offline tests."

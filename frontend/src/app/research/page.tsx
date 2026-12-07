@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { API_BASE_URL, apiFetch } from "@/lib/api";
+import { API_BASE_URL, apiFetch, jobsApi } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import type { DocumentItem } from "@/components/documents/documents-table";
 
@@ -71,11 +71,49 @@ export default function ResearchPage() {
         body: JSON.stringify({
           document_ids: selectedIds,
           topic,
-          stream: true,
+          stream: !window.location.hostname.endsWith(".cloudfront.net"),
         }),
       });
-      if (!res.ok || !res.body) {
+      if (!res.ok) {
         throw new Error(`Research failed (${res.status})`);
+      }
+
+      const ct = res.headers.get("content-type") || "";
+      if (ct.includes("application/json")) {
+        const queued = (await res.json()) as {
+          id?: string;
+          job_id?: string;
+          status?: string;
+          steps?: StepLog[];
+          result?: ReportResult;
+        };
+        const jid = queued.job_id || queued.id;
+        if (jid) setRunId(jid);
+        if (queued.status === "completed" && queued.result) {
+          setSteps(queued.steps || []);
+          setResult(queued.result);
+          toast.success("Research report completed");
+          return;
+        }
+        if (jid) {
+          for (let i = 0; i < 120; i++) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const job = await jobsApi.get(jid);
+            if (job.status === "READY") {
+              setResult((job.result as ReportResult) || {});
+              toast.success("Research report completed");
+              return;
+            }
+            if (job.status === "FAILED") {
+              throw new Error(job.error || "Report generation failed");
+            }
+          }
+          throw new Error("Timed out waiting for async report job");
+        }
+      }
+
+      if (!res.body) {
+        throw new Error("Empty response stream");
       }
 
       const reader = res.body.getReader();

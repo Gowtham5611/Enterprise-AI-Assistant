@@ -172,7 +172,7 @@ async def rerank_chunks(
             prob = _sigmoid(float(raw_s))
             scored.append((chunk, prob))
     else:
-        if not settings.ALLOW_LOCAL_FALLBACKS:
+        if not settings.ALLOW_LOCAL_FALLBACKS and not settings.is_aws_mode:
             raise RuntimeError(
                 f"Cross-encoder reranker '{model_name}' unavailable. "
                 "Ensure CrossEncoder can load or set ALLOW_LOCAL_FALLBACKS=true for tests."
