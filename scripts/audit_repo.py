@@ -45,6 +45,10 @@ SEC_PAT = re.compile(
     r"(AIza[0-9A-Za-z_-]{10,}|AQ\.Ab[0-9A-Za-z_-]{8,}|sk-[A-Za-z0-9]{16,}|"
     r"AKIA[0-9A-Z]{16}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)"
 )
+GITHUB_DISALLOWED_PAT = re.compile(
+    r"(sha256|sha-256|object-format|GIT_DEFAULT_HASH|github-server-url|GITHUB_SERVER_URL|https://https)",
+    re.IGNORECASE,
+)
 
 
 def _tracked_files(root: pathlib.Path) -> list[pathlib.Path]:
@@ -92,6 +96,11 @@ def audit_repository(root: pathlib.Path) -> int:
         if rel in {".env", ".env.local"} or rel.startswith(".private/"):
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
+            if rel.startswith(".github/"):
+                if mg := GITHUB_DISALLOWED_PAT.search(line):
+                    errors.append(
+                        f"Disallowed workflow string '{mg.group(0)}' in {rel}:{lineno}"
+                    )
             if rel != "scripts/audit_repo.py":
                 if m := ABS_PAT.search(line):
                     errors.append(f"Absolute local path '{m.group(0)}' in {rel}:{lineno}")
