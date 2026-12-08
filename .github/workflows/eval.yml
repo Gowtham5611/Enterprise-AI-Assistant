@@ -5,6 +5,9 @@ on:
     - cron: "0 6 * * 0" # Weekly Sunday 06:00 UTC on GitHub runner
   workflow_dispatch:
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   ragas-eval:
     runs-on: ubuntu-latest

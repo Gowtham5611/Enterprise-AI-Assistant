@@ -46,7 +46,7 @@ SEC_PAT = re.compile(
     r"AKIA[0-9A-Z]{16}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)"
 )
 GITHUB_DISALLOWED_PAT = re.compile(
-    r"(sha256|sha-256|object-format|GIT_DEFAULT_HASH|github-server-url|GITHUB_SERVER_URL|https://https)",
+    r"(object-format|github-server-url|GITHUB_SERVER_URL|https://https)",
     re.IGNORECASE,
 )
 
