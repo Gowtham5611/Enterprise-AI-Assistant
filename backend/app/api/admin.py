@@ -32,7 +32,6 @@ from app.schemas.auth import RoleType, UserOut
 from app.schemas.document import DocumentOut
 from app.services.mcp.client import call_mcp_tool, load_mcp_servers
 from app.services.permissions import apply_document_access_filter
-from app.workers.tasks import run_ragas_eval_task, run_training_pipeline_task
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 admin_only = Depends(require_roles("admin"))
@@ -369,6 +368,8 @@ async def list_eval_runs(db: AsyncSession = Depends(get_db)) -> list[dict[str, A
 async def trigger_eval_run() -> dict[str, str]:
     """Queue a RAGAS evaluation job via Celery."""
     try:
+        from app.workers.tasks import run_ragas_eval_task
+
         task = run_ragas_eval_task.delay()
         return {"status": "queued", "task_id": str(task.id)}
     except Exception:
@@ -402,6 +403,8 @@ async def list_model_versions(db: AsyncSession = Depends(get_db)) -> list[dict[s
 async def trigger_training() -> dict[str, str]:
     """Queue the full retrieval training & evaluation pipeline via Celery."""
     try:
+        from app.workers.tasks import run_training_pipeline_task
+
         task = run_training_pipeline_task.delay()
         return {"status": "queued", "task_id": str(task.id)}
     except Exception:

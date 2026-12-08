@@ -26,7 +26,7 @@ pip install \
   "pydantic>=2.9.0" \
   "pydantic-settings>=2.5.0" \
   "email-validator>=2.2.0" \
-  "sqlalchemy>=2.0.35" \
+  "sqlalchemy[asyncio]>=2.0.35" \
   "asyncpg>=0.29.0" \
   "qdrant-client>=1.12.0" \
   "argon2-cffi>=23.1.0" \

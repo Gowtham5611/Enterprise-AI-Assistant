@@ -4,7 +4,6 @@ import uuid
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-import redis.asyncio as aioredis
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
@@ -28,6 +27,8 @@ async def get_redis_client() -> Any:
     if settings.active_cache_backend == "dynamodb":
         return None
     if _redis_client is None:
+        import redis.asyncio as aioredis
+
         _redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     return _redis_client
 

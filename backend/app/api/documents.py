@@ -29,7 +29,6 @@ from app.schemas.document import (
 )
 from app.services import storage
 from app.services.permissions import apply_document_access_filter, can_access_document
-from app.workers.tasks import process_document_task
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 logger = get_logger(__name__)
@@ -127,6 +126,8 @@ def _enqueue_ingestion(doc_id: uuid.UUID) -> None:
     if is_dev_mode() or settings.ALLOW_LOCAL_FALLBACKS:
         enqueue_local_ingestion(str(doc_id))
         return
+    from app.workers.tasks import process_document_task
+
     process_document_task.delay(str(doc_id))
 
 
