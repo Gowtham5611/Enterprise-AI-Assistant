@@ -49,6 +49,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  gh_owner        = split("/", var.github_repo)[0]
+  gh_repo         = split("/", var.github_repo)[1]
   github_oidc_arn = var.create_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : "arn:aws:iam::${local.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }
 
@@ -70,8 +72,11 @@ data "aws_iam_policy_document" "github_oidc_assume" {
       variable = "token.actions.githubusercontent.com:sub"
       values = [
         "repo:${var.github_repo}:environment:production",
+        "repo:${local.gh_owner}@*/${local.gh_repo}@*:environment:production",
         "repo:${var.github_repo}:ref:refs/tags/v*",
+        "repo:${local.gh_owner}@*/${local.gh_repo}@*:ref:refs/tags/v*",
         "repo:${var.github_repo}:ref:refs/heads/main",
+        "repo:${local.gh_owner}@*/${local.gh_repo}@*:ref:refs/heads/main",
       ]
     }
   }
