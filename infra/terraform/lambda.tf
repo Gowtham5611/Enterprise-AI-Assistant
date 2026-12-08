@@ -34,19 +34,18 @@ resource "aws_lambda_layer_version" "deps" {
 
 # 1. FastAPI ASGI Lambda (Mangum + Function URL)
 resource "aws_lambda_function" "api" {
-  function_name                  = "${local.name_prefix}-api"
-  role                           = aws_iam_role.api_lambda.arn
-  runtime                        = "python3.11"
-  architectures                  = ["arm64"]
-  handler                        = "app.lambda_handler.handler"
-  filename                       = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/api.zip" : null
-  s3_bucket                      = var.artifacts_bucket != "" ? var.artifacts_bucket : null
-  s3_key                         = var.artifacts_bucket != "" ? "artifacts/api.zip" : null
-  source_code_hash               = try(filebase64sha256("${local.lambda_builds_dir}/api.zip"), null)
-  layers                         = [aws_lambda_layer_version.deps.arn]
-  memory_size                    = 512
-  timeout                        = 29
-  reserved_concurrent_executions = 5
+  function_name    = "${local.name_prefix}-api"
+  role             = aws_iam_role.api_lambda.arn
+  runtime          = "python3.11"
+  architectures    = ["arm64"]
+  handler          = "app.lambda_handler.handler"
+  filename         = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/api.zip" : null
+  s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key           = var.artifacts_bucket != "" ? "artifacts/api.zip" : null
+  source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/api.zip"), null)
+  layers           = [aws_lambda_layer_version.deps.arn]
+  memory_size      = 512
+  timeout          = 29
 
   environment {
     variables = local.common_lambda_env
@@ -94,19 +93,18 @@ resource "aws_lambda_permission" "allow_s3_trigger" {
 
 # 3. SQS Ingestion Worker
 resource "aws_lambda_function" "ingest_worker" {
-  function_name                  = "${local.name_prefix}-ingest-worker"
-  role                           = aws_iam_role.ingest_worker.arn
-  runtime                        = "python3.11"
-  architectures                  = ["arm64"]
-  handler                        = "handler.handler"
-  filename                       = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/ingest_worker.zip" : null
-  s3_bucket                      = var.artifacts_bucket != "" ? var.artifacts_bucket : null
-  s3_key                         = var.artifacts_bucket != "" ? "artifacts/ingest_worker.zip" : null
-  source_code_hash               = try(filebase64sha256("${local.lambda_builds_dir}/ingest_worker.zip"), null)
-  layers                         = [aws_lambda_layer_version.deps.arn]
-  memory_size                    = 1024
-  timeout                        = 300
-  reserved_concurrent_executions = 2
+  function_name    = "${local.name_prefix}-ingest-worker"
+  role             = aws_iam_role.ingest_worker.arn
+  runtime          = "python3.11"
+  architectures    = ["arm64"]
+  handler          = "handler.handler"
+  filename         = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/ingest_worker.zip" : null
+  s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key           = var.artifacts_bucket != "" ? "artifacts/ingest_worker.zip" : null
+  source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/ingest_worker.zip"), null)
+  layers           = [aws_lambda_layer_version.deps.arn]
+  memory_size      = 1024
+  timeout          = 300
 
   environment {
     variables = local.common_lambda_env
@@ -120,23 +118,26 @@ resource "aws_lambda_event_source_mapping" "ingest_sqs" {
   function_name           = aws_lambda_function.ingest_worker.arn
   batch_size              = 1
   function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 2
+  }
 }
 
 # 4. SQS Long Report / LangGraph Worker (up to 15 min)
 resource "aws_lambda_function" "report_worker" {
-  function_name                  = "${local.name_prefix}-report-worker"
-  role                           = aws_iam_role.report_worker.arn
-  runtime                        = "python3.11"
-  architectures                  = ["arm64"]
-  handler                        = "handler.handler"
-  filename                       = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/report_worker.zip" : null
-  s3_bucket                      = var.artifacts_bucket != "" ? var.artifacts_bucket : null
-  s3_key                         = var.artifacts_bucket != "" ? "artifacts/report_worker.zip" : null
-  source_code_hash               = try(filebase64sha256("${local.lambda_builds_dir}/report_worker.zip"), null)
-  layers                         = [aws_lambda_layer_version.deps.arn]
-  memory_size                    = 1024
-  timeout                        = 900
-  reserved_concurrent_executions = 1
+  function_name    = "${local.name_prefix}-report-worker"
+  role             = aws_iam_role.report_worker.arn
+  runtime          = "python3.11"
+  architectures    = ["arm64"]
+  handler          = "handler.handler"
+  filename         = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/report_worker.zip" : null
+  s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key           = var.artifacts_bucket != "" ? "artifacts/report_worker.zip" : null
+  source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/report_worker.zip"), null)
+  layers           = [aws_lambda_layer_version.deps.arn]
+  memory_size      = 1024
+  timeout          = 900
 
   environment {
     variables = local.common_lambda_env
@@ -150,4 +151,8 @@ resource "aws_lambda_event_source_mapping" "report_sqs" {
   function_name           = aws_lambda_function.report_worker.arn
   batch_size              = 1
   function_response_types = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 2
+  }
 }
