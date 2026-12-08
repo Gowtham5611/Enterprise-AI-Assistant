@@ -46,8 +46,8 @@ pip install \
   "networkx>=3.3" \
   "google-genai>=0.5.0"
 
-# Prune caches, dist-info, and test directories to minimize layer size.
-find "$WORK_DIR/layer/python" -type d \( -name "__pycache__" -o -name "*.dist-info" -o -name "tests" -o -name "test" \) -prune -exec rm -rf {} +
+# Prune caches and test suites (keep *.dist-info so importlib.metadata checks in pydantic/etc. succeed).
+find "$WORK_DIR/layer/python" -type d \( -name "__pycache__" -o -name "tests" -o -name "test" \) -prune -exec rm -rf {} +
 find "$WORK_DIR/layer/python" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
 (cd "$WORK_DIR/layer" && zip -q -r "${OUT_DIR}/deps_layer.zip" .)
 

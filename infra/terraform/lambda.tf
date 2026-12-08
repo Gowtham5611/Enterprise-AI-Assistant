@@ -59,6 +59,13 @@ resource "aws_lambda_function_url" "api" {
   authorization_type = "NONE" # CloudFront routes /api/* here; JWT auth enforced inside FastAPI
 }
 
+resource "aws_lambda_permission" "api_url_invoke" {
+  statement_id  = "FunctionURLAllowInvokeFunction"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.api.function_name
+  principal     = "*"
+}
+
 # 2. S3 ObjectCreated -> SQS Ingest Trigger
 resource "aws_lambda_function" "ingest_trigger" {
   function_name    = "${local.name_prefix}-ingest-trigger"
