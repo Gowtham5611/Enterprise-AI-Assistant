@@ -234,9 +234,9 @@ def run_smoke_test(base_url: str, *, email: str | None, password: str | None, ti
         body=json.dumps(
             {
                 "question": f"What is the quarterly uptime target mentioned alongside {marker}?",
-                "mode": "fast",
+                "mode": "concise",
             }
-        ).encode("utf-8"),
+        ).encode(),
         timeout=60.0,
     )
     chat_text = chat_raw.decode("utf-8", errors="replace")
