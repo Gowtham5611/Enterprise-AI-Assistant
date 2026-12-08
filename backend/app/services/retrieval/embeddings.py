@@ -107,10 +107,15 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 class GeminiEmbeddingProvider(EmbeddingProvider):
     """Google Gemini embeddings API provider."""
 
-    def __init__(self, api_key: str, model: str = "text-embedding-004") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-embedding-001",
+        dimension: int = 768,
+    ) -> None:
         self.api_key = api_key
         self.model = model
-        self.dimension = 768
+        self.dimension = dimension
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -120,7 +125,11 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         client = genai.Client(api_key=self.api_key)
         vectors: list[list[float]] = []
         for text in texts:
-            resp = client.models.embed_content(model=self.model, contents=text)
+            resp = client.models.embed_content(
+                model=self.model,
+                contents=text,
+                config={"output_dimensionality": self.dimension},
+            )
             emb = resp.embeddings[0].values
             vectors.append(_l2_normalize(list(emb)))
         return vectors

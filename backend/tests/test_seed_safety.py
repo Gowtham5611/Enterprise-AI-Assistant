@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
-import pytest
-from scripts import seed
+import sys
+from pathlib import Path
 
-from app.config import get_settings
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts import seed  # noqa: E402
+
+from app.config import get_settings  # noqa: E402
 
 
 @pytest.mark.asyncio

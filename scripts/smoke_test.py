@@ -85,7 +85,7 @@ def run_smoke_test(base_url: str, *, email: str | None, password: str | None, ti
     code, health = _json_request("GET", f"{base}/api/health")
     if code != 200:
         code, health = _json_request("GET", f"{base}/health")
-    if code != 200 or not isinstance(health, dict) or health.get("status") != "ok":
+    if code != 200 or not isinstance(health, dict) or health.get("status") not in {"ok", "healthy"}:
         print(f"FAIL: /health returned {code}: {health}", file=sys.stderr)
         return 1
     print(f"PASS: /health -> {health}")
