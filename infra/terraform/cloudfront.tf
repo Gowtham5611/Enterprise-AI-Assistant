@@ -63,6 +63,11 @@ resource "aws_cloudfront_function" "static_routes" {
         uri = uri.slice(0, -1);
       }
 
+      if (uri === "/admin") {
+        request.uri = "/admin/users.html";
+        return request;
+      }
+
       if (uri.startsWith("/chat/")) {
         request.uri = "/chat/index.html";
         return request;
@@ -113,6 +118,7 @@ resource "aws_cloudfront_distribution" "cdn" {
       https_port             = 443
       origin_protocol_policy = "https-only"
       origin_ssl_protocols   = ["TLSv1.2"]
+      origin_read_timeout    = 60
     }
   }
 
@@ -141,21 +147,6 @@ resource "aws_cloudfront_distribution" "cdn" {
     cache_policy_id            = data.aws_cloudfront_cache_policy.caching_disabled.id
     origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security_headers.id
-  }
-
-  # Render exported 404.html for genuinely unknown keys; valid routes are rewritten by static_routes function.
-  custom_error_response {
-    error_code            = 403
-    response_code         = 404
-    response_page_path    = "/404.html"
-    error_caching_min_ttl = 10
-  }
-
-  custom_error_response {
-    error_code            = 404
-    response_code         = 404
-    response_page_path    = "/404.html"
-    error_caching_min_ttl = 10
   }
 
   restrictions {

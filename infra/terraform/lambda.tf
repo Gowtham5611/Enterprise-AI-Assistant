@@ -45,7 +45,7 @@ resource "aws_lambda_function" "api" {
   source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/api.zip"), null)
   layers           = [aws_lambda_layer_version.deps.arn]
   memory_size      = 512
-  timeout          = 29
+  timeout          = 60
 
   environment {
     variables = local.common_lambda_env

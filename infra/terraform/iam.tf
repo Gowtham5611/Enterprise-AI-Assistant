@@ -43,9 +43,12 @@ resource "aws_iam_role_policy" "api_lambda_policy" {
         Resource = [aws_sqs_queue.report.arn]
       },
       {
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
-        Resource = "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}/*"
+        Effect = "Allow"
+        Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}",
+          "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}/*",
+        ]
       }
     ]
   })
@@ -117,9 +120,12 @@ resource "aws_iam_role_policy" "ingest_worker_policy" {
         Resource = aws_dynamodb_table.jobs.arn
       },
       {
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
-        Resource = "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}/*"
+        Effect = "Allow"
+        Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}",
+          "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}/*",
+        ]
       }
     ]
   })
@@ -164,9 +170,12 @@ resource "aws_iam_role_policy" "report_worker_policy" {
         Resource = aws_dynamodb_table.jobs.arn
       },
       {
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
-        Resource = "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}/*"
+        Effect = "Allow"
+        Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}",
+          "arn:aws:ssm:${var.aws_region}:${local.account_id}:parameter${var.ssm_prefix}/*",
+        ]
       }
     ]
   })
