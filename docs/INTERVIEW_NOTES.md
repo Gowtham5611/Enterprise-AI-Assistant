@@ -44,3 +44,6 @@
 
 5. **How does `scripts/resource_policy_check.py` work in CI/CD?**
    - *Answer*: Before `terraform apply`, `scripts/resource_policy_check.py` inspects `terraform show -json plan.out` and static `.tf` files, enforcing an approved set of AWS resource types so the footprint stays strictly serverless and minimal (rejecting non-serverless compute, managed NAT/VPC gateways, or `vpc_config` blocks on Lambdas).
+
+6. **What telemetry and RAG quality numbers have you observed on the live deployment?**
+   - *Answer*: In the 30-question RAGAS evaluation (`training/evaluate.py --no-db`), the pipeline measured **0.9829** faithfulness, **0.9840** context recall, **0.7815** context precision, and **0.8200** Recall@5. On AWS (`ap-south-1` behind CloudFront `d1rtsw1l7oxz13.cloudfront.net`), warm API Lambda durations measured **1.93 s p50 / 3.75 s p95**, and async `ingest-worker` executions indexed uploaded documents via S3/SQS + `gemini-embedding-001` (`768`-dim) in **23.21–34.72 s** using **281–288 MB** peak memory.

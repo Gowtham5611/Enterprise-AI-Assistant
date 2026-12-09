@@ -32,7 +32,24 @@ Operational runbook covering observability, alarms, DLQ recovery, lifecycle mana
 
 CI runs `scripts/resource_policy_check.py` against `terraform show -json plan.out` and the `.tf` source directory before deployment. It enforces an approved set of AWS resource types so the footprint stays serverless and minimal.
 
-## 5. Teardown
+## 5. Terraform State Lock Recovery
+
+Deployments use S3 native locking (`use_lockfile = true`) and CI concurrency serialization (`group: deploy-production`, `cancel-in-progress: false`). If a runner terminates mid-apply and leaves a lock behind:
+
+1. Check the lock object in S3:
+   ```powershell
+   aws s3 ls s3://<tfstate-bucket>/enterprise-rag/prod/
+   aws s3 cp s3://<tfstate-bucket>/enterprise-rag/prod/terraform.tfstate.tflock -
+   ```
+2. Verify no active `Deploy Serverless AWS` workflow is running in GitHub Actions, then release cleanly:
+   ```powershell
+   cd infra\terraform
+   terraform init -backend-config="bucket=<tfstate-bucket>" -backend-config="key=enterprise-rag/prod/terraform.tfstate" -backend-config="region=ap-south-1"
+   terraform force-unlock -force <LOCK_ID>
+   ```
+3. If `force-unlock` is unavailable, remove only the lock object (`aws s3 rm s3://<tfstate-bucket>/enterprise-rag/prod/terraform.tfstate.tflock`) — never delete `terraform.tfstate`.
+
+## 6. Teardown
 
 1. Empty the S3 bucket: `aws s3 rm s3://<bucket-name> --recursive`
 2. Run `make infra-destroy` inside `infra/terraform`

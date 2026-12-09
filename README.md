@@ -14,6 +14,8 @@
 
 Enterprise AI Knowledge & Research Assistant enables teams to **upload internal documents (PDF, DOCX, XLSX, CSV, TXT, MD) and ask questions through a citation-backed chat and multi-agent research workspace**. Answers are grounded strictly in retrieved evidence with page-level citations and retrieval-time RBAC isolation. The platform runs identically on local Docker Compose (`DEPLOY_MODE=local`) and event-driven AWS Serverless infrastructure (`DEPLOY_MODE=aws`).
 
+- **Live Deployment**: **https://d1rtsw1l7oxz13.cloudfront.net**
+
 ---
 
 ## System Architecture
@@ -34,7 +36,7 @@ The architecture separates low-latency API/chat serving from event-driven ingest
 | **Config / Secrets** | `.env` environment variables | **AWS SSM Parameter Store** (`SecureString`) | Runtime database DSNs, JWT keys, and external API credentials |
 | **Policy & IaC** | Docker Compose | **Terraform** (`infra/terraform` + `infra/bootstrap`) + GitHub OIDC | Reproducible provisioning enforced by `scripts/resource_policy_check.py` |
 
-- **Documentation**: See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the live deployment runbook, [docs/OPERATIONS.md](docs/OPERATIONS.md) for alarms and runbooks, [docs/CAPACITY_AND_LIMITS.md](docs/CAPACITY_AND_LIMITS.md) for quotas and capacity planning, and [infra/terraform/README.md](infra/terraform/README.md) for Terraform modules.
+- **Documentation**: See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the live deployment runbook, [docs/OPERATIONS.md](docs/OPERATIONS.md) for alarms and state-lock recovery, [docs/EVALUATION.md](docs/EVALUATION.md) for RAGAS & retrieval evaluation benchmarks, [docs/CAPACITY_AND_LIMITS.md](docs/CAPACITY_AND_LIMITS.md) for quotas and capacity planning, [docs/CHANGELOG.md](docs/CHANGELOG.md) for release notes, and [infra/terraform/README.md](infra/terraform/README.md) for Terraform modules.
 
 ### Quick Start (Local, LocalStack, & AWS Serverless)
 - **Local Docker Compose (no AWS required)**: `make local-up` (or `docker compose up --build -d`)
@@ -69,7 +71,7 @@ The architecture separates low-latency API/chat serving from event-driven ingest
 
 ### 4. Role-Based Document Permissions
 - Visibility levels `private | department | company | custom_roles` (**new uploads default to `private`**), enforced in one place (`apply_document_access_filter` & `build_qdrant_permission_filter`) and reused by PostgreSQL/SQLite queries, Qdrant payload filters, the semantic cache (with immediate version invalidation on permission changes), MCP tools, Knowledge Graph explorer, Text-to-SQL datasets, and LangGraph agents.
-- Roles `admin`, `manager`, `employee`. Non-admins see only their own documents plus documents shared with them; only `admin` sees all documents and the **Owner** column on `/documents`.
+- Roles `admin`, `manager`, `employee`, and read-only `viewer` (`scripts/seed_viewer.py` provisions a read-only demo viewer from environment variables). Non-admins see only their own documents plus documents shared with them; only `admin` sees all documents and the **Owner** column on `/documents`.
 
 ### 5. Multi-Agent Research (`/research`, `/agents`)
 - LangGraph graph: `supervisor → {research, doc_analysis, data_analysis, report} → supervisor → END`.
@@ -158,6 +160,11 @@ enterprise-ai-assistant/
 |---|---|
 | ![Dashboard](docs/screenshots/dashboard.png) | ![Admin Evaluation](docs/screenshots/admin_evaluation.png) |
 
+<!-- Add additional live deployment screenshots under docs/screenshots/ and link them below:
+![Live CloudFront Chat Placeholder](docs/screenshots/live_cloudfront_chat.png)
+![Live CloudFront Admin Placeholder](docs/screenshots/live_cloudfront_admin.png)
+-->
+
 ---
 
 ## Quickstart Guide
@@ -227,24 +234,22 @@ npm run build && node .next/standalone/server.js
 
 ## Endpoints and Web Application
 
-| Interface | URL | Description |
-|---|---|---|
-| Web App | http://localhost:3000 | Chat, Documents, Research, Agents, Dashboard, Admin |
-| Swagger / OpenAPI | http://localhost:8000/docs | Interactive API explorer |
-| Health | http://localhost:8000/health | Liveness |
-| Deep Health | http://localhost:8000/api/v1/health/deep | DB, vector store, worker, embedder, reranker and LLM checks with latency |
-| Metrics | http://localhost:8000/metrics | Prometheus metrics |
-| Prometheus | http://localhost:9090 | Metrics UI |
+### API & Live Access Overview
 
-### Demo Accounts (auto-seeded)
+- **CloudFront Live App**: https://d1rtsw1l7oxz13.cloudfront.net
+- **Local Web App**: `http://localhost:3000` (Chat, Documents, Research, Agents, Dashboard, Admin)
+- **REST Endpoints (`/api/v1`)**:
+  - `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me`
+  - `POST /documents/upload-url`, `POST /documents/confirm`, `GET /documents`, `DELETE /documents/{id}`
+  - `POST /chat` (SSE streaming with citations & retrieval inspector)
+  - `POST /agents/run`, `POST /research/compare`, `POST /research/summarize`, `GET /jobs/{id}`, `GET /reports/{id}/download`
+  - `GET /admin/users`, `GET /admin/permissions`, `GET /admin/usage`
+- **Health**: `/api/health` and `/api/ready` (`DEPLOY_MODE=aws` hides `/docs`, `/redoc`, and `/openapi.json`)
 
-| Role | Email | Password | Department |
-|---|---|---|---|
-| Admin | `admin@company.com` | `Admin123!` | HR |
-| Manager | `manager@company.com` | `Manager123!` | Finance |
-| Employee | `employee@company.com` | `Employee123!` | HR |
+### Public Demo Access (`viewer` Role)
 
-> Change these passwords before any real deployment.
+- Read-only `viewer` accounts can be provisioned via `scripts/seed_viewer.py` using `VIEWER_EMAIL` and `VIEWER_PASSWORD` environment variables (never hardcoded in the repository; demo credentials are shared on request).
+- For local `DEPLOY_MODE=local` development, seed accounts are generated by `scripts/seed.py` (refused automatically when `DEPLOY_MODE=aws` or `ENVIRONMENT=production`).
 
 ### Example Questions to Try
 
@@ -293,10 +298,11 @@ make eval
 
 | Check | Result | Conditions |
 |---|---|---|
+| RAGAS 30-question Golden Eval (`2026-12-08`) | Faithfulness **0.9829**, Answer Relevancy **0.7358**, Context Precision **0.7815**, Context Recall **0.9840**, Recall@5 **0.8200**, MRR@10 **0.7500**, nDCG@10 **0.7800** (`passed: true`) | `docs/EVALUATION.md` (`python backend/training/evaluate.py --no-db`, `n=30`) |
 | FedSecureAI 60-question QA v2 pass rate | **57 / 60 (95.00%)** overall; **30 / 31 (96.77%)** dev; **27 / 29 (93.10%)** held-out; **10 / 10 (100%)** unanswerable | `docs/QA_EVAL.md` (`gemini-3.5-flash-lite` + `bge-small` + `bge-reranker-base`, 0 placeholder/raw-chunk answers) |
 | FedSecureAI retrieval Recall@5 / MRR@10 | **100.00% Recall@5** (45 / 45 QA v2; 0.9611 MRR@10 ablation) | `docs/QA_EVAL.md`, `docs/EVALUATION.md` |
 | Concise vs Detailed latency & depth | `concise`: **21,259 ms** med FT / **21,487 ms** total (**20** words med); `detailed`: **24,681 ms** med FT / **26,423 ms** total (**219** words med) | `docs/PERFORMANCE.md` (CPU ONNX reranking across 60 sequential runs) |
-| Document ingestion throughput (DEV MODE) | **17.86 s** for 56-page PDF (~3 MB); **2.22 s** for `.txt`; **< 0.2 s** duplicate SHA-256 skip | `docs/PERFORMANCE.md` |
+| AWS Serverless ingestion throughput (measured) | **23.21 s – 34.72 s** per single-page upload (`S3 -> SQS -> gemini-embedding-001 -> Qdrant Cloud`, `ingest_worker` 1024 MB `arm64`, `281–288 MB` peak RAM) | Live CloudWatch `ingest-worker` telemetry (`2026-12-08`) |
 
 ---
 
