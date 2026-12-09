@@ -69,3 +69,37 @@ async def test_health_and_ready_endpoints(client: AsyncClient) -> None:
     data = r_ready.json()
     assert data["ready"] is True
     assert data["database"] == "ok"
+
+
+async def test_ready_reports_qdrant_dimension_mismatch(client: AsyncClient, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.config import get_settings
+
+    class _FakeQdrant:
+        def get_collections(self):
+            return SimpleNamespace(collections=[SimpleNamespace(name="enterprise_chunks")])
+
+        def get_collection(self, _name: str):
+            return SimpleNamespace(
+                config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": SimpleNamespace(size=768)}))
+            )
+
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example.com:6333")
+    get_settings.cache_clear()
+    monkeypatch.setattr("app.services.retrieval.vector_store.get_qdrant_client", lambda: _FakeQdrant())
+    monkeypatch.setattr(
+        "app.services.retrieval.embeddings.get_embedding_provider",
+        lambda *_args, **_kwargs: SimpleNamespace(dimension=384),
+    )
+    try:
+        r_ready = await client.get("/ready")
+        assert r_ready.status_code == 503
+        body = r_ready.json()
+        assert body["ready"] is False
+        assert body["embedding_dimension"] == 384
+        assert body["qdrant_dimension"] == 768
+        assert "mismatch" in body["error"].lower()
+    finally:
+        monkeypatch.delenv("QDRANT_URL", raising=False)
+        get_settings.cache_clear()

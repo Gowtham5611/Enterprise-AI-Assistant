@@ -153,7 +153,10 @@ def _extract_tables_markdown(page: Any) -> list[str]:
         return _extract_tables_from_words(page)
     tables_md: list[str] = []
     try:
-        finder = page.find_tables()
+        try:
+            finder = page.find_tables(use_layout=False)
+        except TypeError:
+            finder = page.find_tables()
         for tbl in getattr(finder, "tables", []) or []:
             rows = tbl.extract() or []
             cleaned_rows: list[list[str]] = []

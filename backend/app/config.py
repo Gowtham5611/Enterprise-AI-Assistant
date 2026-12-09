@@ -67,7 +67,10 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "llama3.2:3b"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_CHAT_MODEL: str = ""
     GEMINI_HELPER_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    EMBEDDING_DIMENSION: int = 768
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
     GROQ_API_KEY: str = ""
@@ -146,6 +149,10 @@ class Settings(BaseSettings):
     @property
     def active_embedding_backend(self) -> str:
         return self.EMBEDDING_BACKEND or self.EMBEDDING_PROVIDER
+
+    @property
+    def active_gemini_chat_model(self) -> str:
+        return self.GEMINI_CHAT_MODEL or self.GEMINI_MODEL
 
 
 @lru_cache

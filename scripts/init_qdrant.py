@@ -30,7 +30,7 @@ def main() -> int:
         import asyncio
 
         provider = asyncio.run(get_active_embedding_provider(None))
-        dim = provider.dimension
+        dim = provider.dimension or settings.EMBEDDING_DIMENSION
 
     collection = ensure_collection(vector_size=dim)
     print(f"Qdrant collection ready: {collection} (dim={dim})")

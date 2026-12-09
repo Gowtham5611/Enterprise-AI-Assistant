@@ -11,7 +11,6 @@ from app.core.errors import ForbiddenError, NotFoundError
 from app.db.models import AgentRun, User
 from app.deps import get_current_user, get_db, rate_limit_user
 from app.schemas.agent import AgentRunOut, AgentRunRequest
-from app.services.agents.graph import execute_agent_run, stream_agent_run
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -25,6 +24,8 @@ async def run_agent(
 ) -> AgentRunOut | StreamingResponse:
     """Execute the multi-agent LangGraph workflow (JSON or SSE stream)."""
     if payload.stream:
+        from app.services.agents.graph import stream_agent_run
+
         return StreamingResponse(
             stream_agent_run(
                 db,
@@ -77,6 +78,8 @@ async def run_agent(
         out = AgentRunOut.model_validate(run)
         out.job_id = job_id
         return out
+
+    from app.services.agents.graph import execute_agent_run
 
     run = await execute_agent_run(
         db,

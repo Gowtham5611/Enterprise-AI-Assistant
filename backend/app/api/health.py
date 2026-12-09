@@ -88,9 +88,39 @@ async def readiness_check(
             cache_ok = False
 
     ready = db_ok and (cache_ok or settings.ALLOW_LOCAL_FALLBACKS or settings.is_aws_mode)
+    dim_info: dict[str, Any] = {}
+    dim_mismatch_error: str | None = None
+    try:
+        from app.services.retrieval.embeddings import get_embedding_provider
+        from app.services.retrieval.vector_store import get_qdrant_client
+
+        expected_dim = get_embedding_provider().dimension
+        dim_info["embedding_dimension"] = expected_dim
+        if settings.QDRANT_URL and not settings.QDRANT_URL.startswith(("memory://", "local://")):
+            qc = get_qdrant_client()
+            existing = [c.name for c in qc.get_collections().collections]
+            if settings.QDRANT_COLLECTION in existing:
+                col_info = qc.get_collection(settings.QDRANT_COLLECTION)
+                vectors_cfg = getattr(col_info.config.params, "vectors", None)
+                q_dim: int | None = None
+                if isinstance(vectors_cfg, dict) and "dense" in vectors_cfg:
+                    q_dim = int(getattr(vectors_cfg["dense"], "size", 0) or 0)
+                elif vectors_cfg is not None and hasattr(vectors_cfg, "size"):
+                    q_dim = int(getattr(vectors_cfg, "size", 0) or 0)
+                if q_dim:
+                    dim_info["qdrant_dimension"] = q_dim
+                    if q_dim != expected_dim:
+                        ready = False
+                        dim_mismatch_error = (
+                            f"Vector dimension mismatch: embedding provider expects {expected_dim} "
+                            f"but Qdrant collection '{settings.QDRANT_COLLECTION}' is {q_dim}"
+                        )
+    except Exception:
+        pass
+
     if not ready:
         response.status_code = 503
-    return {
+    payload: dict[str, Any] = {
         "ready": ready,
         "deploy_mode": settings.DEPLOY_MODE,
         "storage_backend": settings.active_storage_backend,
@@ -98,7 +128,11 @@ async def readiness_check(
         "cache_backend": settings.active_cache_backend,
         "database": "ok" if db_ok else "error",
         "cache": "ok" if cache_ok else "degraded",
+        **dim_info,
     }
+    if dim_mismatch_error:
+        payload["error"] = dim_mismatch_error
+    return payload
 
 
 @deep_router.get("/deep")

@@ -15,6 +15,28 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _is_transient_error(exc: Exception) -> bool:
+    """Return True if an upstream LLM failure is likely transient and safe to retry."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+            "timeout",
+            "timed out",
+            "rate",
+            "unavailable",
+            "resource_exhausted",
+        )
+    )
+
+
 class LLMProvider(ABC):
     """Abstract interface for chat completion and streaming."""
 
@@ -99,21 +121,38 @@ class OpenAIProvider(LLMProvider):
         self.model_name = model
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            res = await client.post(
-                self.endpoint_url,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": self.model_name,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    "temperature": 0.1,
-                },
-            )
-            res.raise_for_status()
-            return str(res.json()["choices"][0]["message"]["content"])
+        import asyncio
+
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=90.0) as client:
+                    res = await client.post(
+                        self.endpoint_url,
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json={
+                            "model": self.model_name,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                            "temperature": 0.1,
+                        },
+                    )
+                    if res.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                        await asyncio.sleep(0.5 * (2**attempt))
+                        continue
+                    res.raise_for_status()
+                    return str(res.json()["choices"][0]["message"]["content"])
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2 and _is_transient_error(exc):
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                break
+        raise RuntimeError(
+            f"LLM provider request failed for model '{self.model_name}' after retries: {last_exc}"
+        ) from last_exc
 
     async def stream_generate(
         self, system_prompt: str, user_prompt: str
@@ -176,7 +215,19 @@ class GeminiProvider(LLMProvider):
             )
             return str(resp.text or "")
 
-        return await asyncio.wait_for(asyncio.to_thread(_call), timeout=30.0)
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(_call), timeout=30.0)
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2 and _is_transient_error(exc):
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                break
+        raise RuntimeError(
+            f"Gemini generation failed for model '{self.model_name}' after 3 attempts: {last_exc}"
+        ) from last_exc
 
     async def stream_generate(
         self, system_prompt: str, user_prompt: str
@@ -290,7 +341,7 @@ def get_llm_provider() -> LLMProvider:
     if kind == "gemini":
         if not settings.GEMINI_API_KEY:
             raise RuntimeError("LLM not available: LLM_PROVIDER=gemini requires GEMINI_API_KEY.")
-        return GeminiProvider(settings.GEMINI_API_KEY, settings.GEMINI_MODEL)
+        return GeminiProvider(settings.GEMINI_API_KEY, settings.active_gemini_chat_model)
     return OllamaProvider(settings.OLLAMA_BASE_URL, settings.OLLAMA_MODEL)
 
 

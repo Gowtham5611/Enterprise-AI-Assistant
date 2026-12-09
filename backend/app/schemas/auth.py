@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
-RoleType = Literal["admin", "manager", "employee"]
+RoleType = Literal["admin", "manager", "employee", "viewer"]
 
 
 class RegisterRequest(BaseModel):

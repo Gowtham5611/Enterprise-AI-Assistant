@@ -45,6 +45,8 @@ async def ingest_document(document_id: str, *, force: bool = False) -> None:
             logger.warning("ingest_document_not_found", document_id=document_id)
             return
 
+        was_indexed = doc.status == "indexed"
+        prev_hash = doc.content_hash
         try:
             doc.status = "parsing"
             doc.stage = "parsing"
@@ -54,12 +56,47 @@ async def ingest_document(document_id: str, *, force: bool = False) -> None:
 
             raw_bytes = storage.download_bytes(doc.storage_key)
             file_hash = hashlib.sha256(raw_bytes).hexdigest()
-            if not force and doc.status == "indexed" and doc.content_hash == file_hash:
+            if not force and was_indexed and prev_hash == file_hash:
+                doc.status = "indexed"
+                doc.stage = "indexed"
+                doc.progress_percent = 100
+                await db.commit()
                 logger.info(
                     "ingest_idempotent_skip", document_id=document_id, content_hash=file_hash
                 )
                 return
             doc.content_hash = file_hash
+
+            if not force:
+                existing_dup = (
+                    await db.execute(
+                        select(Document)
+                        .where(
+                            Document.owner_id == doc.owner_id,
+                            Document.content_hash == file_hash,
+                            Document.status == "indexed",
+                            Document.id != doc.id,
+                        )
+                        .order_by(Document.created_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing_dup is not None:
+                    doc.page_count = existing_dup.page_count
+                    doc.extracted_pages = existing_dup.extracted_pages
+                    doc.coverage_report = existing_dup.coverage_report
+                    doc.status = "indexed"
+                    doc.stage = f"indexed (duplicate of {existing_dup.filename})"
+                    doc.progress_percent = 100
+                    doc.error = None
+                    await db.commit()
+                    logger.info(
+                        "ingest_duplicate_reused",
+                        document_id=document_id,
+                        source_id=str(existing_dup.id),
+                        content_hash=file_hash,
+                    )
+                    return
 
             def _on_page(done: int, total: int) -> None:
                 pct = 5 + int(30 * (done / max(1, total)))

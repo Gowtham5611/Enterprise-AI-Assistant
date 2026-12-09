@@ -1,0 +1,713 @@
+"""Extended end-to-end verification suite against the live CloudFront deployment."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass
+class CheckResult:
+    name: str
+    status: str  # PASS | FAIL | SKIP
+    detail: str
+
+
+def _http(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    timeout: float = 45.0,
+) -> tuple[int, bytes, dict[str, str]]:
+    req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return int(resp.status), resp.read(), hdrs
+    except urllib.error.HTTPError as exc:
+        hdrs = {k.lower(): v for k, v in exc.headers.items()}
+        return int(exc.code), exc.read(), hdrs
+
+
+def _json(
+    method: str,
+    url: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    token: str | None = None,
+    timeout: float = 45.0,
+) -> tuple[int, Any, dict[str, str]]:
+    headers: dict[str, str] = {"Accept": "application/json"}
+    body: bytes | None = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(payload).encode()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    code, raw, hdrs = _http(method, url, headers=headers, body=body, timeout=timeout)
+    if not raw:
+        return code, {}, hdrs
+    try:
+        return code, json.loads(raw.decode("utf-8")), hdrs
+    except Exception:
+        return code, raw.decode("utf-8", errors="replace"), hdrs
+
+
+def _make_pdf_bytes(text: str) -> bytes:
+    """Construct a minimal valid single-page PDF containing `text`."""
+    safe = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET".encode("latin-1", errors="replace")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        (
+            b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        ),
+        (
+            f"4 0 obj << /Length {len(stream)} >> stream\n".encode()
+            + stream
+            + b"\nendstream endobj\n"
+        ),
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(
+        (
+            f"trailer << /Size {len(offsets)} /Root 1 0 R >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
+        ).encode()
+    )
+    return bytes(out)
+
+
+def _register_or_login(
+    base: str,
+    *,
+    email: str | None,
+    password: str | None,
+    name: str,
+    department: str = "Engineering",
+) -> tuple[str, str, str]:
+    """Authenticate an existing account or register an ephemeral employee user."""
+    if email and password:
+        code, data, _ = _json(
+            "POST", f"{base}/api/v1/auth/login", {"email": email, "password": password}
+        )
+        if code != 200 or not isinstance(data, dict):
+            raise RuntimeError(f"Login failed for {email}: status={code}")
+        tokens = data.get("tokens") or {}
+        return str(tokens["access_token"]), str(tokens["refresh_token"]), str(data["user"]["id"])
+
+    ephem_email = f"live-{uuid.uuid4().hex[:10]}@example.com"
+    ephem_pw = f"LiveVerify{uuid.uuid4().hex[:6]}1A!"
+    code, data, _ = _json(
+        "POST",
+        f"{base}/api/v1/auth/register",
+        {
+            "email": ephem_email,
+            "name": name,
+            "password": ephem_pw,
+            "department": department,
+        },
+    )
+    if code not in {200, 201} or not isinstance(data, dict):
+        raise RuntimeError(f"Register failed: status={code}, body={data}")
+    tokens = data.get("tokens") or {}
+    return str(tokens["access_token"]), str(tokens["refresh_token"]), str(data["user"]["id"])
+
+
+def _upload_and_wait(
+    base: str,
+    token: str,
+    *,
+    filename: str,
+    content_type: str,
+    data: bytes,
+    visibility: str = "private",
+    timeout_s: int = 120,
+) -> str:
+    """Upload via pre-signed S3 URL + confirm and poll until status is indexed."""
+    code, presign, _ = _json(
+        "POST",
+        f"{base}/api/v1/documents/upload-url",
+        {
+            "filename": filename,
+            "content_type": content_type,
+            "size_bytes": len(data),
+            "visibility": visibility,
+        },
+        token=token,
+    )
+    if code not in {200, 201} or not isinstance(presign, dict) or not presign.get("upload_url"):
+        raise RuntimeError(f"upload-url failed for {filename}: status={code}, body={presign}")
+
+    doc_id = str(presign["document_id"])
+    put_code, put_body, _ = _http(
+        "PUT",
+        str(presign["upload_url"]),
+        headers={"Content-Type": content_type},
+        body=data,
+    )
+    if put_code not in {200, 201, 204}:
+        raise RuntimeError(f"S3 PUT failed: {put_code} {put_body[:200]!r}")
+
+    conf_code, conf_data, _ = _json(
+        "POST",
+        f"{base}/api/v1/documents/confirm",
+        {"document_id": doc_id},
+        token=token,
+    )
+    if conf_code != 200:
+        raise RuntimeError(f"/confirm failed: {conf_code} {conf_data}")
+
+    deadline = time.monotonic() + timeout_s
+    last_status = ""
+    while time.monotonic() < deadline:
+        j_code, j_data, _ = _json("GET", f"{base}/api/v1/jobs/{doc_id}", token=token)
+        if j_code == 200 and isinstance(j_data, dict):
+            last_status = str(j_data.get("status", "")).lower()
+            if last_status == "failed":
+                raise RuntimeError(f"Job failed for {doc_id}: {j_data.get('error')}")
+            if last_status in {"ready", "indexed"}:
+                d_code, d_data, _ = _json("GET", f"{base}/api/v1/documents/{doc_id}", token=token)
+                if d_code == 200 and str(d_data.get("status", "")).lower() == "indexed":
+                    return doc_id
+        time.sleep(2.0)
+    raise RuntimeError(f"Timed out waiting for {doc_id} to index (last_status={last_status!r})")
+
+
+def _parse_sse_final(raw_text: str) -> tuple[str, list[dict[str, Any]], str | None]:
+    """Extract accumulated tokens, citations, and conversation_id from chat SSE output."""
+    tokens: list[str] = []
+    final_answer = ""
+    citations: list[dict[str, Any]] = []
+    conv_id: str | None = None
+    cur_event = ""
+    for line in raw_text.splitlines():
+        if line.startswith("event: "):
+            cur_event = line[7:].strip()
+        elif line.startswith("data: "):
+            raw_json = line[6:].strip()
+            try:
+                payload = json.loads(raw_json)
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if cur_event == "token" and payload.get("token"):
+                tokens.append(str(payload["token"]))
+            elif cur_event == "citations" and isinstance(payload.get("citations"), list):
+                citations = list(payload["citations"])
+            elif cur_event == "done":
+                if payload.get("conversation_id"):
+                    conv_id = str(payload["conversation_id"])
+            elif cur_event == "final":
+                final_answer = str(payload.get("answer") or "")
+                citations = list(payload.get("citations") or citations)
+                if payload.get("conversation_id"):
+                    conv_id = str(payload["conversation_id"])
+    return (final_answer or "".join(tokens)).strip(), citations, conv_id
+
+
+def run_suite(
+    base_url: str,
+    *,
+    admin_email: str | None,
+    admin_password: str | None,
+    employee_email: str | None,
+    employee_password: str | None,
+    require_admin: bool,
+    timeout_s: int,
+) -> list[CheckResult]:
+    base = base_url.rstrip("/")
+    results: list[CheckResult] = []
+    created_docs: list[tuple[str, str]] = []
+    created_convs: list[tuple[str, str]] = []
+
+    def record(name: str, ok: bool, detail: str, *, skip: bool = False) -> None:
+        status = "SKIP" if skip else ("PASS" if ok else "FAIL")
+        results.append(CheckResult(name=name, status=status, detail=detail))
+
+    try:
+        # 1. Auth
+        try:
+            emp_token, emp_refresh, _emp_id = _register_or_login(
+                base,
+                email=employee_email,
+                password=employee_password,
+                name="Live Verify Employee A",
+                department="Engineering",
+            )
+            emp2_token, _, _emp2_id = _register_or_login(
+                base,
+                email=None,
+                password=None,
+                name="Live Verify Employee B",
+                department="Finance",
+            )
+
+            bad_code, _, _ = _json("GET", f"{base}/api/v1/documents")
+            bad_tok_code, _, _ = _json(
+                "GET", f"{base}/api/v1/documents", token="invalid.jwt.token"
+            )
+            wrong_code, _, _ = _json(
+                "POST",
+                f"{base}/api/v1/auth/login",
+                {"email": "nonexistent@example.com", "password": "WrongPassword123!"},
+            )
+            ref_code, ref_data, _ = _json(
+                "POST", f"{base}/api/v1/auth/refresh", {"refresh_token": emp_refresh}
+            )
+            if ref_code == 200 and isinstance(ref_data, dict) and ref_data.get("access_token"):
+                emp_token = str(ref_data["access_token"])
+
+            admin_token: str | None = None
+            if admin_email and admin_password:
+                adm_token, _, _ = _register_or_login(
+                    base,
+                    email=admin_email,
+                    password=admin_password,
+                    name="Admin",
+                )
+                admin_token = adm_token
+                adm_list_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=admin_token)
+                auth_ok = (
+                    bad_code == 401
+                    and bad_tok_code == 401
+                    and wrong_code in {401, 429}
+                    and ref_code == 200
+                    and adm_list_code == 200
+                )
+                record(
+                    "1. Auth & Refresh",
+                    auth_ok,
+                    f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
+                    f"refresh={ref_code}, admin_users={adm_list_code}",
+                )
+            else:
+                auth_ok = bad_code == 401 and bad_tok_code == 401 and wrong_code in {401, 429} and ref_code == 200
+                msg = (
+                    f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
+                    f"refresh={ref_code} (ADMIN_EMAIL/PASSWORD unset -> skipped positive admin check)"
+                )
+                record("1. Auth & Refresh", auth_ok and not require_admin, msg)
+        except Exception as exc:
+            record("1. Auth & Refresh", False, str(exc))
+            return results
+
+        # 2. Documents (upload txt + pdf, list, search, reject oversized/disallowed, delete tested at end)
+        marker_a = f"ALPHA-{uuid.uuid4().hex[:8]}"
+        marker_b = f"BETA-{uuid.uuid4().hex[:8]}"
+        doc_a_id = ""
+        doc_b_id = ""
+        try:
+            doc_a_bytes = (
+                f"Project Falcon Operational Handbook ({marker_a}).\n"
+                "The recovery time objective for Project Falcon is 15 minutes across regions.\n"
+                "All failover drills are executed quarterly in ap-south-1.\n"
+            ).encode()
+            doc_b_pdf = _make_pdf_bytes(
+                f"Project Orion SLA Summary {marker_b} uptime SLA is 99.99 percent."
+            )
+
+            doc_a_id = _upload_and_wait(
+                base,
+                emp_token,
+                filename=f"falcon_{marker_a}.txt",
+                content_type="text/plain",
+                data=doc_a_bytes,
+                visibility="private",
+                timeout_s=timeout_s,
+            )
+            created_docs.append((emp_token, doc_a_id))
+
+            doc_b_id = _upload_and_wait(
+                base,
+                emp_token,
+                filename=f"orion_{marker_b}.pdf",
+                content_type="application/pdf",
+                data=doc_b_pdf,
+                visibility="private",
+                timeout_s=timeout_s,
+            )
+            created_docs.append((emp_token, doc_b_id))
+
+            list_code, list_data, _ = _json(
+                "GET", f"{base}/api/v1/documents?search={urllib.parse.quote(marker_a)}", token=emp_token
+            )
+            found_ids = [str(item.get("id")) for item in (list_data.get("items") or [])]
+
+            dis_code, _, _ = _json(
+                "POST",
+                f"{base}/api/v1/documents/upload-url",
+                {
+                    "filename": "malware.exe",
+                    "content_type": "application/octet-stream",
+                    "size_bytes": 128,
+                    "visibility": "private",
+                },
+                token=emp_token,
+            )
+            big_code, _, _ = _json(
+                "POST",
+                f"{base}/api/v1/documents/upload-url",
+                {
+                    "filename": "huge.pdf",
+                    "content_type": "application/pdf",
+                    "size_bytes": 25 * 1024 * 1024,
+                    "visibility": "private",
+                },
+                token=emp_token,
+            )
+            ok = (
+                list_code == 200
+                and doc_a_id in found_ids
+                and dis_code == 400
+                and big_code == 413
+            )
+            record(
+                "2. Documents Upload/Search/Reject",
+                ok,
+                f"txt={doc_a_id[:8]}, pdf={doc_b_id[:8]}, search_hit={doc_a_id in found_ids}, "
+                f"disallowed={dis_code}, oversized={big_code}",
+            )
+        except Exception as exc:
+            record("2. Documents Upload/Search/Reject", False, str(exc))
+
+        # 3. Chat (cited answer + unanswerable refusal)
+        try:
+            c1_code, c1_raw, _ = _http(
+                "POST",
+                f"{base}/api/v1/chat",
+                headers={
+                    "Authorization": f"Bearer {emp_token}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body=json.dumps(
+                    {
+                        "question": f"Provide a detailed explanation of the recovery time objective and failover drills for Project Falcon ({marker_a}).",
+                        "mode": "detailed",
+                    }
+                ).encode(),
+                timeout=60.0,
+            )
+            ans1, cites1, conv1 = _parse_sse_final(c1_raw.decode("utf-8", errors="replace"))
+            if conv1:
+                created_convs.append((emp_token, conv1))
+            right_cite = any(marker_a in str(c.get("filename", "")) for c in cites1)
+
+            c2_code, c2_raw, _ = _http(
+                "POST",
+                f"{base}/api/v1/chat",
+                headers={
+                    "Authorization": f"Bearer {emp_token}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body=json.dumps(
+                    {
+                        "question": "What is the secret launch code for Submarine Neptune X-99?",
+                        "mode": "concise",
+                    }
+                ).encode(),
+                timeout=60.0,
+            )
+            ans2, _, conv2 = _parse_sse_final(c2_raw.decode("utf-8", errors="replace"))
+            if conv2:
+                created_convs.append((emp_token, conv2))
+            refusal_ok = any(
+                phrase in ans2.lower()
+                for phrase in (
+                    "could not find",
+                    "not found",
+                    "no information",
+                    "available documents",
+                    "cannot answer",
+                    "not mentioned",
+                )
+            )
+            record(
+                "3. Chat Citations & Refusal",
+                c1_code == 200 and "15" in ans1 and right_cite and c2_code == 200 and refusal_ok,
+                f"cited_code={c1_code}, right_cite={right_cite}, refusal_code={c2_code}, refusal={refusal_ok}",
+            )
+        except Exception as exc:
+            record("3. Chat Citations & Refusal", False, str(exc))
+
+        # 4. Agents async SQS -> report_worker + failure check
+        try:
+            run_code, run_data, _ = _json(
+                "POST",
+                f"{base}/api/v1/agents/run",
+                {
+                    "task": f"Summarize Project Falcon {marker_a} operational goals",
+                    "document_ids": [doc_a_id] if doc_a_id else [],
+                    "stream": False,
+                },
+                token=emp_token,
+            )
+            job_id = str(run_data.get("job_id") or run_data.get("id") or "")
+            if run_code != 200 or not job_id:
+                raise RuntimeError(f"/agents/run failed: {run_code} {run_data}")
+
+            deadline = time.monotonic() + max(timeout_s, 120)
+            job_final: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                jc, jd, _ = _json("GET", f"{base}/api/v1/jobs/{job_id}", token=emp_token)
+                if jc == 200 and isinstance(jd, dict):
+                    st = str(jd.get("status", "")).upper()
+                    if st == "READY":
+                        job_final = jd
+                        break
+                    if st == "FAILED":
+                        raise RuntimeError(f"Agent report job FAILED: {jd.get('error')}")
+                time.sleep(2.5)
+            miss_code, _, _ = _json(
+                "GET", f"{base}/api/v1/jobs/{uuid.uuid4()}", token=emp_token
+            )
+            has_report = bool(
+                job_final
+                and ((job_final.get("result") or {}).get("markdown") or job_final.get("download_url"))
+            )
+            record(
+                "4. Agents Async Report Worker",
+                has_report and miss_code == 404,
+                f"job={job_id[:8]}, status={job_final.get('status')}, missing_job={miss_code}",
+            )
+        except Exception as exc:
+            record("4. Agents Async Report Worker", False, str(exc))
+
+        # 5. Research compare & summarize two documents
+        try:
+            cmp_code, cmp_data, _ = _json(
+                "POST",
+                f"{base}/api/v1/research/compare",
+                {
+                    "topic": f"Compare {marker_a} and {marker_b}",
+                    "document_ids": [d for d in (doc_a_id, doc_b_id) if d],
+                    "stream": False,
+                },
+                token=emp_token,
+            )
+            cmp_job = str(cmp_data.get("job_id") or cmp_data.get("id") or "")
+            if cmp_code != 200 or not cmp_job:
+                raise RuntimeError(f"/research/compare failed: {cmp_code} {cmp_data}")
+
+            deadline = time.monotonic() + max(timeout_s, 120)
+            cmp_final: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                jc, jd, _ = _json("GET", f"{base}/api/v1/jobs/{cmp_job}", token=emp_token)
+                if jc == 200 and isinstance(jd, dict) and str(jd.get("status", "")).upper() == "READY":
+                    cmp_final = jd
+                    break
+                if jc == 200 and str(jd.get("status", "")).upper() == "FAILED":
+                    raise RuntimeError(f"Research compare job FAILED: {jd.get('error')}")
+                time.sleep(2.5)
+
+            cmp_md = str((cmp_final.get("result") or {}).get("markdown") or "")
+            record(
+                "5. Research Compare & Summary",
+                bool(cmp_md),
+                f"job={cmp_job[:8]}, markdown_len={len(cmp_md)}",
+            )
+        except Exception as exc:
+            record("5. Research Compare & Summary", False, str(exc))
+
+        # 6. RBAC isolation & admin 403
+        try:
+            admin_403_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=emp2_token)
+            doc_403_code, _, _ = _json("GET", f"{base}/api/v1/documents/{doc_a_id}", token=emp2_token)
+            c_rbac_code, c_rbac_raw, _ = _http(
+                "POST",
+                f"{base}/api/v1/chat",
+                headers={
+                    "Authorization": f"Bearer {emp2_token}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body=json.dumps(
+                    {
+                        "question": f"Provide a detailed explanation of the recovery time objective and failover drills for Project Falcon ({marker_a}).",
+                        "mode": "detailed",
+                    }
+                ).encode(),
+                timeout=60.0,
+            )
+            ans_rbac, cites_rbac, conv_rbac = _parse_sse_final(
+                c_rbac_raw.decode("utf-8", errors="replace")
+            )
+            if conv_rbac:
+                created_convs.append((emp2_token, conv_rbac))
+            no_leak = ("15 minutes" not in ans_rbac) and not any(
+                marker_a in str(c.get("filename", "")) for c in cites_rbac
+            )
+            record(
+                "6. RBAC Isolation & Admin 403",
+                admin_403_code == 403 and doc_403_code == 403 and c_rbac_code == 200 and no_leak,
+                f"admin_users={admin_403_code}, private_doc={doc_403_code}, no_leak={no_leak}",
+            )
+        except Exception as exc:
+            record("6. RBAC Isolation & Admin 403", False, str(exc))
+
+        # 7. Rate limiting burst -> 429 & reset across window
+        try:
+            def _ping(_idx: int) -> int:
+                c, _, _ = _json("GET", f"{base}/api/v1/documents?page_size=1", token=emp2_token)
+                return c
+
+            codes: list[int] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+                codes = list(pool.map(_ping, range(135)))
+            got_429 = 429 in codes
+            if got_429:
+                wait_s = max(2.0, 62.0 - (time.time() % 60.0))
+                time.sleep(min(wait_s, 65.0))
+                after_code, _, _ = _json(
+                    "GET", f"{base}/api/v1/documents?page_size=1", token=emp2_token
+                )
+            else:
+                after_code = -1
+            record(
+                "7. Rate Limiting (429 + Reset)",
+                got_429 and after_code == 200,
+                f"200s={codes.count(200)}, 429s={codes.count(429)}, post_reset={after_code}",
+            )
+        except Exception as exc:
+            record("7. Rate Limiting (429 + Reset)", False, str(exc))
+
+        # 8. Security headers & hidden docs in prod
+        try:
+            _, _, h_root = _http("GET", f"{base}/")
+            _, _, h_api = _http("GET", f"{base}/api/health")
+            req_hdrs = [
+                "strict-transport-security",
+                "x-content-type-options",
+                "x-frame-options",
+                "referrer-policy",
+            ]
+            has_root = all(k in h_root for k in req_hdrs)
+            has_api = all(k in h_api for k in req_hdrs)
+            d_docs, _, _ = _http("GET", f"{base}/api/docs")
+            d_redoc, _, _ = _http("GET", f"{base}/api/redoc")
+            d_oa, _, _ = _http("GET", f"{base}/api/openapi.json")
+            record(
+                "8. Security Headers & Hidden Docs",
+                has_root and has_api and d_docs == 404 and d_redoc == 404 and d_oa == 404,
+                f"root_hdrs={has_root}, api_hdrs={has_api}, docs={d_docs}, redoc={d_redoc}, openapi={d_oa}",
+            )
+        except Exception as exc:
+            record("8. Security Headers & Hidden Docs", False, str(exc))
+
+        # 9. Static deep links
+        try:
+            sid = str(uuid.uuid4())
+            statuses: dict[str, int] = {}
+            for route in (f"/chat/{sid}", f"/agents/{sid}", "/documents", "/research", "/admin"):
+                rc, rbody, rh = _http("GET", f"{base}{route}")
+                ok_html = rc == 200 and "text/html" in rh.get("content-type", "") and b"<html" in rbody.lower()
+                statuses[route] = rc if ok_html else -rc
+            record(
+                "9. Static Site Deep Links",
+                all(v == 200 for v in statuses.values()),
+                ", ".join(f"{k}={v}" for k, v in statuses.items()),
+            )
+        except Exception as exc:
+            record("9. Static Site Deep Links", False, str(exc))
+
+        # 10. Idempotency (identical upload re-indexed with same vector IDs & no chunk inflation)
+        try:
+            doc_dup_id = _upload_and_wait(
+                base,
+                emp_token,
+                filename=f"falcon_{marker_a}.txt",
+                content_type="text/plain",
+                data=doc_a_bytes,
+                visibility="private",
+                timeout_s=timeout_s,
+            )
+            created_docs.append((emp_token, doc_dup_id))
+            _, d1_data, _ = _json("GET", f"{base}/api/v1/documents/{doc_a_id}", token=emp_token)
+            _, d2_data, _ = _json("GET", f"{base}/api/v1/documents/{doc_dup_id}", token=emp_token)
+            c1 = int((d1_data.get("coverage_report") or {}).get("chunks", 0) or 0)
+            c2 = int((d2_data.get("coverage_report") or {}).get("chunks", 0) or 0)
+            re_conf, _, _ = _json(
+                "POST", f"{base}/api/v1/documents/confirm", {"document_id": doc_dup_id}, token=emp_token
+            )
+            record(
+                "10. Idempotency & Re-confirm",
+                c1 > 0 and c1 == c2 and re_conf == 200,
+                f"chunks_orig={c1}, chunks_reupload={c2}, reconfirm={re_conf}",
+            )
+        except Exception as exc:
+            record("10. Idempotency & Re-confirm", False, str(exc))
+    finally:
+        for tok, cid in created_convs:
+            try:
+                _json("DELETE", f"{base}/api/v1/chat/conversations/{cid}", token=tok)
+            except Exception:
+                pass
+        for tok, did in created_docs:
+            try:
+                _json("DELETE", f"{base}/api/v1/documents/{did}", token=tok)
+            except Exception:
+                pass
+
+    return results
+
+
+def _print_table(results: list[CheckResult]) -> None:
+    w_name = max(len(r.name) for r in results) + 2
+    print(f"{'Check':<{w_name}} | {'Status':<6} | Detail")
+    print("-" * (w_name + 48))
+    for r in results:
+        print(f"{r.name:<{w_name}} | {r.status:<6} | {r.detail}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Extended live CloudFront verification suite.")
+    parser.add_argument(
+        "--base-url",
+        default=os.getenv("LIVE_BASE_URL", "https://d1rtsw1l7oxz13.cloudfront.net"),
+        help="Target deployed base URL.",
+    )
+    parser.add_argument("--require-admin", action="store_true")
+    parser.add_argument("--timeout", type=int, default=120)
+    args = parser.parse_args()
+
+    results = run_suite(
+        args.base_url,
+        admin_email=os.getenv("ADMIN_EMAIL", "").strip() or None,
+        admin_password=os.getenv("ADMIN_PASSWORD", "") or None,
+        employee_email=os.getenv("EMPLOYEE_EMAIL", "").strip() or None,
+        employee_password=os.getenv("EMPLOYEE_PASSWORD", "") or None,
+        require_admin=args.require_admin,
+        timeout_s=args.timeout,
+    )
+    _print_table(results)
+    failed = [r for r in results if r.status == "FAIL"]
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

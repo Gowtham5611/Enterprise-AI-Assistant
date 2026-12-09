@@ -105,33 +105,50 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
-    """Google Gemini embeddings API provider."""
+    """Google Gemini embeddings API provider with exponential backoff."""
 
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-embedding-001",
-        dimension: int = 768,
+        model: str | None = None,
+        dimension: int | None = None,
     ) -> None:
+        settings = get_settings()
         self.api_key = api_key
-        self.model = model
-        self.dimension = dimension
+        self.model = model or settings.GEMINI_EMBEDDING_MODEL
+        self.dimension = dimension or settings.EMBEDDING_DIMENSION
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        import time
+
         from google import genai
 
         client = genai.Client(api_key=self.api_key)
         vectors: list[list[float]] = []
         for text in texts:
-            resp = client.models.embed_content(
-                model=self.model,
-                contents=text,
-                config={"output_dimensionality": self.dimension},
-            )
-            emb = resp.embeddings[0].values
-            vectors.append(_l2_normalize(list(emb)))
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                try:
+                    resp = client.models.embed_content(
+                        model=self.model,
+                        contents=text,
+                        config={"output_dimensionality": self.dimension},
+                    )
+                    emb = resp.embeddings[0].values
+                    vectors.append(_l2_normalize(list(emb)))
+                    last_exc = None
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < 2:
+                        time.sleep(1.0 * (2**attempt))
+            if last_exc is not None:
+                raise RuntimeError(
+                    f"Gemini embedding call failed for model '{self.model}' after 3 attempts: "
+                    f"{last_exc}"
+                ) from last_exc
         return vectors
 
 
@@ -183,9 +200,17 @@ def get_embedding_provider(model_override: str | None = None) -> EmbeddingProvid
     if provider_kind == "openai" and settings.OPENAI_API_KEY:
         provider = OpenAIEmbeddingProvider(settings.OPENAI_API_KEY)
     elif provider_kind == "gemini" and settings.GEMINI_API_KEY:
-        provider = GeminiEmbeddingProvider(settings.GEMINI_API_KEY)
+        provider = GeminiEmbeddingProvider(
+            settings.GEMINI_API_KEY,
+            model=settings.GEMINI_EMBEDDING_MODEL,
+            dimension=settings.EMBEDDING_DIMENSION,
+        )
     elif settings.is_aws_mode and settings.GEMINI_API_KEY:
-        provider = GeminiEmbeddingProvider(settings.GEMINI_API_KEY)
+        provider = GeminiEmbeddingProvider(
+            settings.GEMINI_API_KEY,
+            model=settings.GEMINI_EMBEDDING_MODEL,
+            dimension=settings.EMBEDDING_DIMENSION,
+        )
     else:
         try:
             provider = LocalSentenceTransformerProvider(model_name)

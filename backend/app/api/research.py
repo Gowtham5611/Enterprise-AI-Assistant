@@ -12,8 +12,6 @@ from app.core.errors import ForbiddenError, NotFoundError
 from app.db.models import AgentRun, User
 from app.deps import get_current_user, get_db, rate_limit_user
 from app.schemas.agent import AgentRunOut, ResearchActionRequest
-from app.services.agents.graph import execute_agent_run, stream_agent_run
-from app.services.reports.exporter import export_report_docx, export_report_pdf
 
 router = APIRouter(tags=["research"])
 
@@ -27,6 +25,8 @@ async def _run_research_action(
     topic = payload.topic or "the selected documents"
     task = f"{action_label}: {topic}"
     if payload.stream:
+        from app.services.agents.graph import stream_agent_run
+
         return StreamingResponse(
             stream_agent_run(
                 db,
@@ -80,6 +80,8 @@ async def _run_research_action(
         out = AgentRunOut.model_validate(run)
         out.job_id = job_id
         return out
+
+    from app.services.agents.graph import execute_agent_run
 
     run = await execute_agent_run(
         db,
@@ -141,12 +143,16 @@ async def download_report(
     markdown = str(result.get("markdown") or "No report content generated.")
 
     if format == "docx":
+        from app.services.reports.exporter import export_report_docx
+
         content = export_report_docx(title, markdown)
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": f'attachment; filename="report-{run.id}.docx"'},
         )
+
+    from app.services.reports.exporter import export_report_pdf
 
     content = export_report_pdf(title, markdown)
     return Response(

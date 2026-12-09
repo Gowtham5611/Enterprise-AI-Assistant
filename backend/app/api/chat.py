@@ -21,7 +21,6 @@ from app.schemas.chat import (
 )
 from app.schemas.common import MessageResponse
 from app.services.rag.chain import stream_rag_chat
-from app.services.reports.exporter import export_report_pdf
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -210,6 +209,8 @@ async def export_conversation(
     await db.commit()
 
     if format == "pdf":
+        from app.services.reports.exporter import export_report_pdf
+
         pdf_bytes = export_report_pdf(conv.title, md_text)
         return Response(
             content=pdf_bytes,
