@@ -89,9 +89,22 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    cors_origins = list(current_settings.CORS_ORIGINS)
+    custom_dom = (
+        (current_settings.CUSTOM_DOMAIN or "")
+        .strip()
+        .removeprefix("https://")
+        .removeprefix("http://")
+        .rstrip("/")
+    )
+    if custom_dom:
+        custom_origin = f"https://{custom_dom}"
+        if custom_origin not in cors_origins:
+            cors_origins.append(custom_origin)
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=current_settings.CORS_ORIGINS,
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],

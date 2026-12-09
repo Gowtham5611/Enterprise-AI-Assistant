@@ -3,6 +3,16 @@ output "cloudfront_url" {
   value       = "https://${aws_cloudfront_distribution.cdn.domain_name}"
 }
 
+output "cloudfront_domain_name" {
+  description = "CloudFront distribution domain name (target for optional custom-domain CNAME/ALIAS)."
+  value       = aws_cloudfront_distribution.cdn.domain_name
+}
+
+output "custom_domain_url" {
+  description = "Custom HTTPS domain URL if custom_domain is configured."
+  value       = var.custom_domain != "" ? "https://${var.custom_domain}" : ""
+}
+
 output "cloudfront_distribution_id" {
   description = "CloudFront distribution ID for cache invalidation in CI."
   value       = aws_cloudfront_distribution.cdn.id

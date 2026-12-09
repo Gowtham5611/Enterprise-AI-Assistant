@@ -95,9 +95,14 @@ data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
   name = "Managed-AllViewerExceptHostHeader"
 }
 
+locals {
+  has_custom_domain = var.custom_domain != "" && var.acm_certificate_arn != ""
+}
+
 resource "aws_cloudfront_distribution" "cdn" {
   enabled             = true
   is_ipv6_enabled     = true
+  aliases             = local.has_custom_domain ? [var.custom_domain] : []
   comment             = "CloudFront distribution fronting S3 static export and Lambda API URL"
   default_root_object = "index.html"
   price_class         = "PriceClass_200"
@@ -156,6 +161,9 @@ resource "aws_cloudfront_distribution" "cdn" {
   }
 
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = local.has_custom_domain ? null : true
+    acm_certificate_arn            = local.has_custom_domain ? var.acm_certificate_arn : null
+    ssl_support_method             = local.has_custom_domain ? "sni-only" : null
+    minimum_protocol_version       = local.has_custom_domain ? "TLSv1.2_2021" : null
   }
 }

@@ -123,6 +123,18 @@ resource "aws_iam_role_policy" "github_deploy_policy" {
         Resource = "*"
       },
       {
+        Sid      = "ACMCertificateReadForCloudFront"
+        Effect   = "Allow"
+        Action   = ["acm:DescribeCertificate", "acm:GetCertificate"]
+        Resource = "arn:aws:acm:us-east-1:${local.account_id}:certificate/*"
+      },
+      {
+        Sid      = "ACMCertificateListForCloudFront"
+        Effect   = "Allow"
+        Action   = ["acm:ListCertificates"]
+        Resource = "*"
+      },
+      {
         Sid    = "ScopedIAMRoleManagement"
         Effect = "Allow"
         Action = [

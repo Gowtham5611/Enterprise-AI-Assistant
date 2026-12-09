@@ -65,6 +65,9 @@ jobs:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
 
       - name: Terraform init, plan & resource policy check
+        env:
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
+          ACM_CERTIFICATE_ARN: ${{ vars.ACM_CERTIFICATE_ARN }}
         run: |
           cd infra/terraform
           terraform fmt -check
@@ -73,9 +76,15 @@ jobs:
             -backend-config="key=enterprise-rag/prod/terraform.tfstate" \
             -backend-config="region=${{ env.AWS_REGION }}"
           terraform validate
+          EXTRA_TF_VARS=()
+          if [[ -n "${CUSTOM_DOMAIN:-}" && -n "${ACM_CERTIFICATE_ARN:-}" ]]; then
+            EXTRA_TF_VARS+=(-var="custom_domain=${CUSTOM_DOMAIN}")
+            EXTRA_TF_VARS+=(-var="acm_certificate_arn=${ACM_CERTIFICATE_ARN}")
+          fi
           terraform plan -input=false -out=plan.out \
             -var="alert_email=${{ vars.ALERT_EMAIL }}" \
-            -var="artifacts_bucket=${{ vars.TF_STATE_BUCKET }}"
+            -var="artifacts_bucket=${{ vars.TF_STATE_BUCKET }}" \
+            "${EXTRA_TF_VARS[@]}"
           terraform show -json plan.out > plan.json
           python ../../scripts/resource_policy_check.py plan.json --tf-dir .
 

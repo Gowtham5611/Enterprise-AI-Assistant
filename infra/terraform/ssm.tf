@@ -8,7 +8,11 @@ resource "aws_ssm_parameter" "cors_origins" {
   description = "Allowed CORS origins JSON/CSV list for API responses."
   type        = "String"
   tier        = "Standard"
-  value       = "https://${aws_cloudfront_distribution.cdn.domain_name}"
+  value = (
+    var.custom_domain != ""
+    ? "https://${aws_cloudfront_distribution.cdn.domain_name},https://${var.custom_domain}"
+    : "https://${aws_cloudfront_distribution.cdn.domain_name}"
+  )
 
   lifecycle {
     ignore_changes = [value]

@@ -18,6 +18,7 @@ locals {
     DYNAMODB_JOBS_TABLE      = aws_dynamodb_table.jobs.name
     DYNAMODB_CACHE_TABLE     = aws_dynamodb_table.cache.name
     DYNAMODB_RATELIMIT_TABLE = aws_dynamodb_table.ratelimit.name
+    CUSTOM_DOMAIN            = var.custom_domain
     LOG_LEVEL                = "INFO"
   }
 }
