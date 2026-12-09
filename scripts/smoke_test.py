@@ -98,11 +98,41 @@ def run_smoke_test(base_url: str, *, email: str | None, password: str | None, ti
         return 1
     print(f"PASS: /ready -> {ready}")
 
-    # 2. Authenticate (login if provided, otherwise register a unique smoke user)
+    # 2. Authenticate (login if provided; if registration is disabled in AWS mode, verify 403 + UI routes)
+    cfg_code, cfg_data = _json_request("GET", f"{base}/api/v1/auth/config")
+    reg_enabled = (
+        bool(cfg_data.get("registration_enabled", True))
+        if (cfg_code == 200 and isinstance(cfg_data, dict))
+        else True
+    )
     if email and password:
         code, auth_data = _json_request(
             "POST", f"{base}/api/v1/auth/login", {"email": email, "password": password}
         )
+    elif not reg_enabled:
+        reg_code, _ = _json_request(
+            "POST",
+            f"{base}/api/v1/auth/register",
+            {
+                "email": f"smoke-{uuid.uuid4().hex[:8]}@example.com",
+                "name": "Smoke Test User",
+                "password": f"SmokePass{uuid.uuid4().hex[:6]}1",
+                "department": "Engineering",
+            },
+        )
+        if reg_code != 403:
+            print(f"FAIL: expected /auth/register to return 403, got {reg_code}", file=sys.stderr)
+            return 1
+        print("PASS: public registration disabled in production (HTTP 403)")
+        sample_id = str(uuid.uuid4())
+        for route in ("/", "/login", "/admin", f"/chat/{sample_id}", f"/agents/{sample_id}", "/documents"):
+            r_code, r_body, r_hdrs = _request("GET", f"{base}{route}")
+            r_ct = str(r_hdrs.get("Content-Type", r_hdrs.get("content-type", ""))).lower()
+            if r_code != 200 or "text/html" not in r_ct or b"<html" not in r_body.lower():
+                print(f"FAIL: static route {route} returned {r_code} ({r_ct})", file=sys.stderr)
+                return 1
+        print("PASS: static routes and deep links returned HTTP 200 (auth upload skipped without credentials)")
+        return 0
     else:
         smoke_email = f"smoke-{uuid.uuid4().hex[:8]}@example.com"
         smoke_pass = f"SmokePass{uuid.uuid4().hex[:6]}1"

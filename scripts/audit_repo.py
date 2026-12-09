@@ -113,6 +113,18 @@ def audit_repository(root: pathlib.Path) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
+    scripts_dir = str(pathlib.Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from check_variable_validations import check_infra_variable_validations
+
+    tf_violations = check_infra_variable_validations(root / "infra")
+    if tf_violations:
+        print("REPOSITORY AUDIT FAILED (Terraform variable validations):", file=sys.stderr)
+        for tv in tf_violations:
+            print(f"  - {tv}", file=sys.stderr)
+        return 1
+
     print("REPOSITORY AUDIT PASSED: 0 BOMs, 0 CRLF shell scripts, 0 local paths, 0 secrets.")
     return 0
 

@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 env:
   GIT_DEFAULT_HASH: sha256
@@ -101,18 +102,26 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Terraform format check
         run: terraform fmt -check -recursive infra/
+      - name: Check variable validations
+        run: python scripts/check_variable_validations.py
       - name: Validate infra/bootstrap
         run: |
           cd infra/bootstrap
           terraform init -backend=false -input=false
           terraform validate
-      - name: Validate infra/terraform
+      - name: Validate infra/terraform (default and custom domain)
         run: |
           cd infra/terraform
           terraform init -backend=false -input=false
           terraform validate
+          TF_VAR_custom_domain="demo.example.com" \
+            TF_VAR_acm_certificate_arn="arn:aws:acm:us-east-1:111111111111:certificate/00000000-0000-0000-0000-000000000000" \
+            terraform validate
       - name: Resource policy check
         run: |
           python scripts/resource_policy_check.py --tf-dir infra/terraform

@@ -56,11 +56,6 @@ variable "custom_domain" {
   description = "Optional custom HTTPS domain name (CNAME) for CloudFront."
   type        = string
   default     = ""
-
-  validation {
-    condition     = (var.custom_domain == "" && var.acm_certificate_arn == "") || (var.custom_domain != "" && var.acm_certificate_arn != "")
-    error_message = "custom_domain and acm_certificate_arn must either both be set or both be empty."
-  }
 }
 
 variable "acm_certificate_arn" {

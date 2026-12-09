@@ -175,4 +175,11 @@ resource "aws_cloudfront_distribution" "cdn" {
       minimum_protocol_version = "TLSv1.2_2021"
     }
   }
+
+  lifecycle {
+    precondition {
+      condition     = (var.custom_domain == "" && var.acm_certificate_arn == "") || (var.custom_domain != "" && var.acm_certificate_arn != "")
+      error_message = "custom_domain and acm_certificate_arn must either both be set or both be empty."
+    }
+  }
 }
