@@ -54,3 +54,13 @@ Deployments use S3 native locking (`use_lockfile = true`) and CI concurrency ser
 1. Empty the S3 bucket: `aws s3 rm s3://<bucket-name> --recursive`
 2. Run `make infra-destroy` inside `infra/terraform`
 3. Optionally destroy `infra/bootstrap` after remote state is no longer needed.
+
+## 7. Provider Rate Limits & Resumable Large-Document Ingestion
+
+- **Shared Token Budget (`EmbeddingRateLimiter`)**: Ingestion and chat query embeddings share a per-UTC-minute token budget tracked atomically in DynamoDB (`DYNAMODB_RATELIMIT_TABLE`) across all concurrent Lambda instances (Redis / in-memory locally):
+  - `GEMINI_EMBED_TPM_BUDGET` (default `24000` tokens per minute)
+  - `GEMINI_EMBED_QUERY_RESERVE` (default `3000` tokens per minute reserved exclusively for chat queries so document indexing cannot starve interactive Q&A)
+  - `GEMINI_EMBED_BATCH_SIZE` (default `32` chunks per batched `embed_content` call)
+- **Retry Hints & Incremental Persistence**: HTTP `429` responses honor `RetryInfo.retryDelay` (plus jitter) and persist every embedded batch to Qdrant immediately (`text_hash` + deterministic `uuid5` IDs). Retries and continuations skip already-stored points and identical owner chunks.
+- **SQS Continuations**: When remaining Lambda execution time drops below `INGEST_SAFETY_MARGIN_SECONDS` (default `45`), the ingest worker enqueues a delayed continuation message (`INGEST_CONTINUATION_DELAY_SECONDS=60`, up to `INGEST_MAX_CONTINUATIONS=20`) and deletes the current message so DLQ `maxReceiveCount=3` is not consumed.
+- **Public Registration Guard**: In `DEPLOY_MODE=aws`, `REGISTRATION_ENABLED` defaults to `false` to protect shared embedding and LLM rate limits; administrators provision accounts from `/admin/users` or CLI scripts (`scripts/seed_admin.py`, `scripts/seed_viewer.py`).

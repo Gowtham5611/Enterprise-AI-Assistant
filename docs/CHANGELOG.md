@@ -2,6 +2,13 @@
 
 All notable releases for the **Enterprise AI Knowledge & Research Assistant** serverless AWS platform.
 
+## [v1.0.10] - 2026-12-09
+### Large-Document Resiliency, Optional Custom Domain & Admin Account Tools
+- Added shared DynamoDB/Redis/in-memory `EmbeddingRateLimiter` (`GEMINI_EMBED_TPM_BUDGET=24000`, `GEMINI_EMBED_QUERY_RESERVE=3000`) and batched `GeminiEmbeddingProvider` (`GEMINI_EMBED_BATCH_SIZE=32`) with `RetryInfo.retryDelay` parsing across embeddings and LLM providers.
+- Added incremental per-batch Qdrant persistence, `text_hash` same-owner deduplication, `pdf` repeated header/footer & tiny-page cleanup, and delayed SQS continuation messages (`INGEST_MAX_CONTINUATIONS=20`, `DelaySeconds=60`) so multi-megabyte PDFs resume without consuming DLQ retries or surfacing raw JSON errors in the UI.
+- Added optional `custom_domain` and `acm_certificate_arn` CloudFront variables (external DNS / ACM validation), ACM read permissions in `infra/bootstrap`, `CUSTOM_DOMAIN` CORS propagation, and `LIVE_URL` env support in verification scripts.
+- Disabled public self-registration by default in `DEPLOY_MODE=aws` (`REGISTRATION_ENABLED=false`), added admin `POST /api/v1/admin/users` + UI form, `scripts/list_users.py`, `scripts/reset_admin_password.py`, and updated `scripts/seed_admin.py` and `Makefile` (`reset-admin`, `list-users`, `show-url`).
+
 ## [v1.0.9] - 2026-12-08
 ### Hardening & Reliability
 - Removed distribution-wide CloudFront `custom_error_response` overrides so `/api/*` `403` and `404` JSON responses pass cleanly instead of returning `/404.html`.
@@ -19,7 +26,7 @@ All notable releases for the **Enterprise AI Knowledge & Research Assistant** se
 ## [v1.0.6 – v1.0.7] - 2026-12-08
 - Added `aws_lambda_permission.api_url_invoke` (`lambda:InvokeFunction`) for Function URL invocation.
 - Preserved `*.dist-info` metadata and added `sqlalchemy[asyncio]` (`greenlet`) in `scripts/build_lambda.sh`; made `redis` and `celery` imports lazy in API routes.
-- Deployed CloudFront distribution `E1LFDAXBNPAXRX` (`https://d1rtsw1l7oxz13.cloudfront.net`) and synced static frontend bundle to S3 `site/`.
+- Deployed CloudFront distribution `E1LFDAXBNPAXRX` (Live demo) and synced static frontend bundle to S3 `site/`.
 
 ## [v1.0.3 – v1.0.5] - 2026-12-08
 - Restored `GIT_DEFAULT_HASH: sha256` alongside standard `actions/checkout@v4` for SHA-256 repository checkouts.

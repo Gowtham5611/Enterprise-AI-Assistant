@@ -124,7 +124,7 @@ $env:SECRETS_BACKEND = "ssm"
 .\backend\.venv\Scripts\python.exe .\scripts\init_qdrant.py
 ```
 
-**Expected output**: `Qdrant collection ready: enterprise_chunks (dim=384)`
+### Expected output: `Qdrant collection ready: enterprise_chunks (dim=768)`
 
 ---
 
@@ -139,6 +139,59 @@ Remove-Item Env:ADMIN_PASSWORD
 ```
 
 **Expected output**: `Created admin account: admin@yourcompany.com`
+
+---
+
+## Logging in
+
+- **Live URL**: Obtain the active HTTPS URL from the latest **Deploy Serverless AWS** GitHub Actions log or run:
+  ```powershell
+  cd infra\terraform
+  terraform output -raw cloudfront_url
+  ```
+  (Or `make show-url` from the repository root.)
+- **Initial admin account**: Created once before deploy via `scripts/seed_admin.py` (`make seed-admin`).
+- **Registration policy (`DEPLOY_MODE=aws`)**: Public self-registration is disabled by default (`REGISTRATION_ENABLED=false`). `POST /api/v1/auth/register` returns `403`, `/register` shows a disabled notice, and the sign-in screen hides the create-account link. Administrators create accounts on `/admin/users` or via `scripts/seed_admin.py` / `scripts/seed_viewer.py` so shared embedding and LLM rate limits remain protected. Local mode keeps registration enabled.
+- **Demo accounts**: Local seed accounts (`admin@company.com`, `manager@company.com`, `employee@company.com`) are restricted to `DEPLOY_MODE=local` and are never seeded in AWS.
+- **Inspect existing users**: Run `scripts/list_users.py` (`make list-users`) to print email, role, active flag, and creation date (never password hashes).
+- **Recover forgotten password**: Update an existing user's password via `scripts/reset_admin_password.py` (`make reset-admin`):
+  ```powershell
+  $env:DEPLOY_MODE = "aws"
+  $env:SECRETS_BACKEND = "ssm"
+  $env:ADMIN_EMAIL = "admin@yourcompany.com"
+  $env:NEW_PASSWORD = "New-Strong-Password-123"
+  .\backend\.venv\Scripts\python.exe .\scripts\reset_admin_password.py
+  Remove-Item Env:NEW_PASSWORD
+  ```
+
+---
+
+## Custom domain (optional)
+
+By default, CloudFront serves the application at `https://<distribution>.cloudfront.net`. To attach a custom HTTPS domain while managing DNS externally (without Route 53 resources):
+
+1. Request a public ACM certificate in `us-east-1` (required by CloudFront):
+   ```powershell
+   aws acm request-certificate --region us-east-1 --domain-name app.example.com --validation-method DNS
+   ```
+2. Read the DNS validation CNAME `Name` and `Value`:
+   ```powershell
+   aws acm describe-certificate --region us-east-1 --certificate-arn "<ACM_CERTIFICATE_ARN>" --query "Certificate.DomainValidationOptions[0].ResourceRecord"
+   ```
+3. Add that validation CNAME record at your external DNS provider and wait until certificate status is `ISSUED`:
+   ```powershell
+   aws acm describe-certificate --region us-east-1 --certificate-arn "<ACM_CERTIFICATE_ARN>" --query "Certificate.Status"
+   ```
+4. Ensure the OIDC deploy role has ACM read permissions by running `terraform apply` inside `infra/bootstrap`.
+5. Set the GitHub repository variables (`Settings -> Secrets and variables -> Actions -> Variables`):
+   - `CUSTOM_DOMAIN`: `app.example.com`
+   - `ACM_CERTIFICATE_ARN`: `arn:aws:acm:us-east-1:<account>:certificate/<id>`
+6. Trigger the **Deploy Serverless AWS** workflow (attaches the certificate and alias, and adds `https://app.example.com` to allowed CORS origins).
+7. Read the CloudFront target domain and create a CNAME (or ALIAS for root apex) record at your DNS provider pointing `app.example.com` to it:
+   ```powershell
+   cd infra\terraform
+   terraform output -raw cloudfront_domain_name
+   ```
 
 ---
 

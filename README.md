@@ -14,7 +14,7 @@
 
 Enterprise AI Knowledge & Research Assistant enables teams to **upload internal documents (PDF, DOCX, XLSX, CSV, TXT, MD) and ask questions through a citation-backed chat and multi-agent research workspace**. Answers are grounded strictly in retrieved evidence with page-level citations and retrieval-time RBAC isolation. The platform runs identically on local Docker Compose (`DEPLOY_MODE=local`) and event-driven AWS Serverless infrastructure (`DEPLOY_MODE=aws`).
 
-- **Live Deployment**: **https://d1rtsw1l7oxz13.cloudfront.net**
+- **Live demo**: Set `LIVE_URL` from `terraform output -raw cloudfront_url` (`make show-url`) or configure a custom domain — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#logging-in) (`[Live demo](https://${LIVE_URL})`).
 
 ---
 
@@ -236,8 +236,9 @@ npm run build && node .next/standalone/server.js
 
 ### API & Live Access Overview
 
-- **CloudFront Live App**: https://d1rtsw1l7oxz13.cloudfront.net
+- **Live demo**: Deployed on CloudFront (`LIVE_URL` from `terraform output -raw cloudfront_url` / `make show-url`; Chat, Documents, Research, Agents, Dashboard, Admin)
 - **Local Web App**: `http://localhost:3000` (Chat, Documents, Research, Agents, Dashboard, Admin)
+- **Account Management**: Public registration is disabled by default in `DEPLOY_MODE=aws` (`REGISTRATION_ENABLED=false`). Inspect accounts with `scripts/list_users.py` (`make list-users`), create admins with `scripts/seed_admin.py`, and reset passwords with `scripts/reset_admin_password.py` (`make reset-admin`).
 - **REST Endpoints (`/api/v1`)**:
   - `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me`
   - `POST /documents/upload-url`, `POST /documents/confirm`, `GET /documents`, `DELETE /documents/{id}`
