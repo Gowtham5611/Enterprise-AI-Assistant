@@ -1,4 +1,4 @@
-.PHONY: up down dev local-up localstack-up build-lambdas infra-plan infra-apply infra-destroy resource-policy deploy deploy-checklist smoke migrate seed seed-admin test lint eval eval-qa train reindex verify
+.PHONY: up down dev local-up localstack-up build-lambdas infra-plan infra-apply infra-destroy resource-policy deploy deploy-checklist smoke migrate seed seed-admin reset-admin list-users show-url test lint eval eval-qa train reindex verify
 
 dev:
 	powershell -ExecutionPolicy Bypass -File scripts/start.ps1
@@ -49,6 +49,15 @@ migrate:
 
 seed-admin:
 	python scripts/seed_admin.py
+
+reset-admin:
+	python scripts/reset_admin_password.py
+
+list-users:
+	python scripts/list_users.py
+
+show-url:
+	cd infra/terraform && terraform output -raw cloudfront_url
 
 smoke:
 	python scripts/smoke_test.py --base-url "$(URL)"

@@ -6,14 +6,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
+from app.core.security import hash_password, validate_password_policy
 from app.db.models import (
     AgentRun,
     AppSetting,
@@ -35,6 +36,16 @@ from app.services.permissions import apply_document_access_filter
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 admin_only = Depends(require_roles("admin"))
+
+
+class AdminUserCreate(BaseModel):
+    """Admin-initiated user account creation."""
+
+    email: EmailStr
+    name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+    role: RoleType = "employee"
+    department: str = Field(default="Engineering", min_length=1, max_length=128)
 
 
 class AdminUserUpdate(BaseModel):
@@ -110,6 +121,48 @@ async def list_users(db: AsyncSession = Depends(get_db)) -> list[UserOut]:
     """List all users."""
     res = await db.execute(select(User).order_by(User.created_at.desc()))
     return [UserOut.model_validate(u) for u in res.scalars().all()]
+
+
+@router.post(
+    "/users",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[admin_only],
+)
+async def create_user_by_admin(
+    payload: AdminUserCreate,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(require_roles("admin")),
+) -> UserOut:
+    """Create a user account as an administrator."""
+    validate_password_policy(payload.password)
+    email_norm = payload.email.strip().lower()
+    existing = (await db.execute(select(User).where(User.email == email_norm))).scalar_one_or_none()
+    if existing is not None:
+        raise ConflictError("An account with this email already exists")
+
+    user = User(
+        email=email_norm,
+        name=payload.name.strip(),
+        hashed_password=hash_password(payload.password),
+        role=payload.role,
+        department=payload.department.strip(),
+        is_active=True,
+    )
+    db.add(user)
+    await db.flush()
+    db.add(
+        AuditLog(
+            user_id=admin_user.id,
+            action="admin.user.create",
+            resource_type="user",
+            resource_id=str(user.id),
+            details={"email": user.email, "role": user.role, "department": user.department},
+        )
+    )
+    await db.commit()
+    await db.refresh(user)
+    return UserOut.model_validate(user)
 
 
 @router.patch("/users/{user_id}", response_model=UserOut, dependencies=[admin_only])

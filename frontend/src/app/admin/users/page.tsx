@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -7,14 +8,45 @@ import { AuthGuard } from "@/components/auth-guard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { ApiClientError, apiFetch } from "@/lib/api";
 import type { User, UserRole } from "@/types/api";
 
 export default function AdminUsersPage() {
   const queryClient = useQueryClient();
+  const [newName, setNewName] = React.useState("");
+  const [newEmail, setNewEmail] = React.useState("");
+  const [newDept, setNewDept] = React.useState("Engineering");
+  const [newRole, setNewRole] = React.useState<UserRole>("employee");
+  const [newPassword, setNewPassword] = React.useState("");
+
   const usersQuery = useQuery({
     queryKey: ["admin-users"],
     queryFn: () => apiFetch<User[]>("/admin/users"),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: (payload: {
+      name: string;
+      email: string;
+      department: string;
+      role: UserRole;
+      password: string;
+    }) =>
+      apiFetch<User>("/admin/users", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: () => {
+      toast.success("User created");
+      setNewName("");
+      setNewEmail("");
+      setNewPassword("");
+      queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : "Failed to create user");
+    },
   });
 
   const updateMutation = useMutation({
@@ -48,6 +80,70 @@ export default function AdminUsersPage() {
               Assign roles and manage employee access
             </p>
           </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Create User Account</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  createMutation.mutate({
+                    name: newName,
+                    email: newEmail,
+                    department: newDept,
+                    role: newRole,
+                    password: newPassword,
+                  });
+                }}
+                className="grid gap-3 sm:grid-cols-5"
+              >
+                <Input
+                  placeholder="Full Name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  required
+                />
+                <Input
+                  type="email"
+                  placeholder="Work Email"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  required
+                />
+                <Input
+                  placeholder="Department"
+                  value={newDept}
+                  onChange={(e) => setNewDept(e.target.value)}
+                  required
+                />
+                <select
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as UserRole)}
+                >
+                  <option value="employee">employee</option>
+                  <option value="manager">manager</option>
+                  <option value="viewer">viewer</option>
+                  <option value="admin">admin</option>
+                </select>
+                <div className="flex gap-2">
+                  <Input
+                    type="password"
+                    minLength={8}
+                    placeholder="Password (8+ chars)"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                  />
+                  <Button type="submit" disabled={createMutation.isPending}>
+                    Add
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>
@@ -85,6 +181,7 @@ export default function AdminUsersPage() {
                           >
                             <option value="employee">employee</option>
                             <option value="manager">manager</option>
+                            <option value="viewer">viewer</option>
                             <option value="admin">admin</option>
                           </select>
                         </td>

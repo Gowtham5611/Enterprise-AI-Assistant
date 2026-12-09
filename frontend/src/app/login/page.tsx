@@ -23,6 +23,22 @@ export default function LoginPage() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [loading, setLoading] = React.useState(false);
+  const [registrationEnabled, setRegistrationEnabled] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    authApi
+      .config()
+      .then((cfg) => {
+        if (active) setRegistrationEnabled(Boolean(cfg.registration_enabled));
+      })
+      .catch(() => {
+        if (active) setRegistrationEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,12 +101,14 @@ export default function LoginPage() {
               {loading ? "Signing in..." : "Sign in"}
             </Button>
           </form>
-          <div className="mt-4 text-center text-sm text-muted-foreground">
-            Don&apos;t have an account?{" "}
-            <Link href="/register" className="font-medium text-primary hover:underline">
-              Create account
-            </Link>
-          </div>
+          {registrationEnabled && (
+            <div className="mt-4 text-center text-sm text-muted-foreground">
+              Don&apos;t have an account?{" "}
+              <Link href="/register" className="font-medium text-primary hover:underline">
+                Create account
+              </Link>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

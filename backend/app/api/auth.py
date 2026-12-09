@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.errors import ConflictError, RateLimitError, UnauthorizedError
+from app.core.errors import ConflictError, ForbiddenError, RateLimitError, UnauthorizedError
 from app.core.rate_limit import get_client_ip
 from app.core.security import (
     clear_login_failures,
@@ -58,6 +58,12 @@ async def _issue_tokens(user: User, redis_client: Any) -> TokenResponse:
     )
 
 
+@router.get("/config")
+async def auth_config() -> dict[str, bool]:
+    """Return public authentication capability flags for the UI."""
+    return {"registration_enabled": get_settings().registration_is_enabled}
+
+
 @router.post(
     "/register",
     response_model=AuthResponse,
@@ -70,7 +76,11 @@ async def register(
     db: AsyncSession = Depends(get_db),
     redis_client: Any = Depends(get_redis),
 ) -> AuthResponse:
-    """Register a new employee account."""
+    """Register a new employee account (disabled by default in AWS mode)."""
+    if not get_settings().registration_is_enabled:
+        raise ForbiddenError(
+            "Public self-registration is disabled; contact an administrator for an account."
+        )
     validate_password_policy(payload.password)
     email_norm = payload.email.strip().lower()
     existing = await db.execute(select(User).where(User.email == email_norm))

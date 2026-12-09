@@ -25,6 +25,22 @@ export default function RegisterPage() {
   const [department, setDepartment] = React.useState("HR");
   const [password, setPassword] = React.useState("");
   const [loading, setLoading] = React.useState(false);
+  const [registrationEnabled, setRegistrationEnabled] = React.useState<boolean | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    authApi
+      .config()
+      .then((cfg) => {
+        if (active) setRegistrationEnabled(Boolean(cfg.registration_enabled));
+      })
+      .catch(() => {
+        if (active) setRegistrationEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,68 +72,85 @@ export default function RegisterPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="name" className="text-sm font-medium">
-                Full Name
-              </label>
-              <Input
-                id="name"
-                placeholder="Jane Doe"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
+          {registrationEnabled === false ? (
+            <div className="space-y-4 text-center text-sm text-muted-foreground">
+              <p>
+                Public self-registration is disabled in this environment. Contact your
+                administrator for an account.
+              </p>
+              <Link
+                href="/login"
+                className="inline-block font-medium text-primary hover:underline"
+              >
+                Back to Sign in
+              </Link>
             </div>
-            <div className="space-y-1.5">
-              <label htmlFor="email" className="text-sm font-medium">
-                Work Email
-              </label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="jane@company.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label htmlFor="department" className="text-sm font-medium">
-                Department
-              </label>
-              <Input
-                id="department"
-                placeholder="HR"
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label htmlFor="password" className="text-sm font-medium">
-                Password
-              </label>
-              <Input
-                id="password"
-                type="password"
-                minLength={8}
-                placeholder="At least 8 characters"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Creating account..." : "Create account"}
-            </Button>
-          </form>
-          <div className="mt-4 text-center text-sm text-muted-foreground">
-            Already have an account?{" "}
-            <Link href="/login" className="font-medium text-primary hover:underline">
-              Sign in
-            </Link>
-          </div>
+          ) : (
+            <>
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="name" className="text-sm font-medium">
+                    Full Name
+                  </label>
+                  <Input
+                    id="name"
+                    placeholder="Jane Doe"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="email" className="text-sm font-medium">
+                    Work Email
+                  </label>
+                  <Input
+                    id="email"
+                    type="email"
+                    placeholder="jane@company.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="department" className="text-sm font-medium">
+                    Department
+                  </label>
+                  <Input
+                    id="department"
+                    placeholder="HR"
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="password" className="text-sm font-medium">
+                    Password
+                  </label>
+                  <Input
+                    id="password"
+                    type="password"
+                    minLength={8}
+                    placeholder="At least 8 characters"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                </div>
+                <Button type="submit" className="w-full" disabled={loading || registrationEnabled === null}>
+                  {loading ? "Creating account..." : "Create account"}
+                </Button>
+              </form>
+              <div className="mt-4 text-center text-sm text-muted-foreground">
+                Already have an account?{" "}
+                <Link href="/login" className="font-medium text-primary hover:underline">
+                  Sign in
+                </Link>
+              </div>
+            </>
+          )}
         </CardContent>
       </Card>
     </div>

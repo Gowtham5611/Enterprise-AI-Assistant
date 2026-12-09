@@ -109,6 +109,10 @@ export async function apiFetch<T>(
 }
 
 export const authApi = {
+  config: () =>
+    apiFetch<{ registration_enabled: boolean }>("/auth/config", {
+      skipAuth: true,
+    }),
   login: (email: string, password: string) =>
     apiFetch<AuthResponse>("/auth/login", {
       method: "POST",

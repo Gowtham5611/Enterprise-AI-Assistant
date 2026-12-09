@@ -100,6 +100,55 @@ def _make_pdf_bytes(text: str) -> bytes:
     return bytes(out)
 
 
+def _make_multipage_pdf_bytes(pages_lines: list[list[str]]) -> bytes:
+    """Construct a valid multi-page uncompressed Type1-font PDF for verification."""
+    page_count = len(pages_lines)
+    # 1 = Catalog, 2 = Pages, 3 = Font; for each page i: page_obj = 4 + 2*i, stream_obj = 5 + 2*i
+    objs: list[bytes] = []
+    kid_refs = " ".join(f"{4 + 2 * i} 0 R" for i in range(page_count))
+    objs.append(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+    objs.append(f"2 0 obj << /Type /Pages /Kids [{kid_refs}] /Count {page_count} >> endobj\n".encode())
+    objs.append(b"3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+
+    for i, lines in enumerate(pages_lines):
+        page_num = 4 + 2 * i
+        stream_num = 5 + 2 * i
+        ops = ["BT /F1 11 Tf 54 740 Td"]
+        for li, line in enumerate(lines):
+            safe = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            if li > 0:
+                ops.append("0 -15 Td")
+            ops.append(f"({safe}) Tj")
+        ops.append("ET")
+        stream = "\n".join(ops).encode("latin-1", errors="replace")
+        objs.append(
+            f"{page_num} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Contents {stream_num} 0 R /Resources << /Font << /F1 3 0 R >> >> >> endobj\n".encode()
+        )
+        objs.append(
+            f"{stream_num} 0 obj << /Length {len(stream)} >> stream\n".encode()
+            + stream
+            + b"\nendstream endobj\n"
+        )
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(
+        (
+            f"trailer << /Size {len(offsets)} /Root 1 0 R >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
+        ).encode()
+    )
+    return bytes(out)
+
+
 def _register_or_login(
     base: str,
     *,
@@ -107,8 +156,9 @@ def _register_or_login(
     password: str | None,
     name: str,
     department: str = "Engineering",
-) -> tuple[str, str, str]:
-    """Authenticate an existing account or register an ephemeral employee user."""
+    admin_token: str | None = None,
+) -> tuple[str, str, str, bool]:
+    """Authenticate an existing account or create an ephemeral user (admin API or public register)."""
     if email and password:
         code, data, _ = _json(
             "POST", f"{base}/api/v1/auth/login", {"email": email, "password": password}
@@ -116,10 +166,36 @@ def _register_or_login(
         if code != 200 or not isinstance(data, dict):
             raise RuntimeError(f"Login failed for {email}: status={code}")
         tokens = data.get("tokens") or {}
-        return str(tokens["access_token"]), str(tokens["refresh_token"]), str(data["user"]["id"])
+        return str(tokens["access_token"]), str(tokens["refresh_token"]), str(data["user"]["id"]), False
 
     ephem_email = f"live-{uuid.uuid4().hex[:10]}@example.com"
     ephem_pw = f"LiveVerify{uuid.uuid4().hex[:6]}1A!"
+    if admin_token:
+        c_code, c_data, _ = _json(
+            "POST",
+            f"{base}/api/v1/admin/users",
+            {
+                "email": ephem_email,
+                "name": name,
+                "password": ephem_pw,
+                "role": "employee",
+                "department": department,
+            },
+            token=admin_token,
+        )
+        if c_code in {200, 201} and isinstance(c_data, dict):
+            l_code, l_data, _ = _json(
+                "POST", f"{base}/api/v1/auth/login", {"email": ephem_email, "password": ephem_pw}
+            )
+            if l_code == 200 and isinstance(l_data, dict):
+                tokens = l_data.get("tokens") or {}
+                return (
+                    str(tokens["access_token"]),
+                    str(tokens["refresh_token"]),
+                    str(l_data["user"]["id"]),
+                    True,
+                )
+
     code, data, _ = _json(
         "POST",
         f"{base}/api/v1/auth/register",
@@ -133,7 +209,7 @@ def _register_or_login(
     if code not in {200, 201} or not isinstance(data, dict):
         raise RuntimeError(f"Register failed: status={code}, body={data}")
     tokens = data.get("tokens") or {}
-    return str(tokens["access_token"]), str(tokens["refresh_token"]), str(data["user"]["id"])
+    return str(tokens["access_token"]), str(tokens["refresh_token"]), str(data["user"]["id"]), True
 
 
 def _upload_and_wait(
@@ -243,28 +319,64 @@ def run_suite(
     results: list[CheckResult] = []
     created_docs: list[tuple[str, str]] = []
     created_convs: list[tuple[str, str]] = []
+    created_user_ids: list[str] = []
+    admin_token: str | None = None
 
     def record(name: str, ok: bool, detail: str, *, skip: bool = False) -> None:
         status = "SKIP" if skip else ("PASS" if ok else "FAIL")
         results.append(CheckResult(name=name, status=status, detail=detail))
 
     try:
-        # 1. Auth
+        # 1. Auth + Registration Guard
         try:
-            emp_token, emp_refresh, _emp_id = _register_or_login(
+            if admin_email and admin_password:
+                adm_token, _, _, _ = _register_or_login(
+                    base,
+                    email=admin_email,
+                    password=admin_password,
+                    name="Admin",
+                )
+                admin_token = adm_token
+
+            cfg_code, cfg_data, _ = _json("GET", f"{base}/api/v1/auth/config")
+            reg_enabled = bool(cfg_data.get("registration_enabled", True)) if isinstance(cfg_data, dict) else True
+            reg_guard_ok = True
+            reg_guard_detail = "reg_enabled=true"
+            if cfg_code == 200 and not reg_enabled:
+                r_code, _, _ = _json(
+                    "POST",
+                    f"{base}/api/v1/auth/register",
+                    {
+                        "email": f"blocked-{uuid.uuid4().hex[:6]}@example.com",
+                        "name": "Blocked User",
+                        "password": "BlockedUser123!",
+                        "department": "Engineering",
+                    },
+                )
+                reg_guard_ok = r_code == 403
+                reg_guard_detail = f"reg_disabled_status={r_code}"
+
+            emp_token, emp_refresh, emp_id, emp_created = _register_or_login(
                 base,
                 email=employee_email,
                 password=employee_password,
                 name="Live Verify Employee A",
                 department="Engineering",
+                admin_token=admin_token,
             )
-            emp2_token, _, _emp2_id = _register_or_login(
+            if emp_created:
+                created_user_ids.append(emp_id)
+
+            emp2_token, _, emp2_id, emp2_created = _register_or_login(
                 base,
                 email=None,
                 password=None,
                 name="Live Verify Employee B",
                 department="Finance",
+                admin_token=admin_token,
             )
+            if emp2_created:
+                created_user_ids.append(emp2_id)
 
             bad_code, _, _ = _json("GET", f"{base}/api/v1/documents")
             bad_tok_code, _, _ = _json(
@@ -281,15 +393,7 @@ def run_suite(
             if ref_code == 200 and isinstance(ref_data, dict) and ref_data.get("access_token"):
                 emp_token = str(ref_data["access_token"])
 
-            admin_token: str | None = None
-            if admin_email and admin_password:
-                adm_token, _, _ = _register_or_login(
-                    base,
-                    email=admin_email,
-                    password=admin_password,
-                    name="Admin",
-                )
-                admin_token = adm_token
+            if admin_token:
                 adm_list_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=admin_token)
                 auth_ok = (
                     bad_code == 401
@@ -297,18 +401,25 @@ def run_suite(
                     and wrong_code in {401, 429}
                     and ref_code == 200
                     and adm_list_code == 200
+                    and reg_guard_ok
                 )
                 record(
                     "1. Auth & Refresh",
                     auth_ok,
                     f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
-                    f"refresh={ref_code}, admin_users={adm_list_code}",
+                    f"refresh={ref_code}, admin_users={adm_list_code}, {reg_guard_detail}",
                 )
             else:
-                auth_ok = bad_code == 401 and bad_tok_code == 401 and wrong_code in {401, 429} and ref_code == 200
+                auth_ok = (
+                    bad_code == 401
+                    and bad_tok_code == 401
+                    and wrong_code in {401, 429}
+                    and ref_code == 200
+                    and reg_guard_ok
+                )
                 msg = (
                     f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
-                    f"refresh={ref_code} (ADMIN_EMAIL/PASSWORD unset -> skipped positive admin check)"
+                    f"refresh={ref_code}, {reg_guard_detail} (ADMIN_EMAIL/PASSWORD unset -> skipped positive admin check)"
                 )
                 record("1. Auth & Refresh", auth_ok and not require_admin, msg)
         except Exception as exc:
@@ -661,6 +772,79 @@ def run_suite(
             )
         except Exception as exc:
             record("10. Idempotency & Re-confirm", False, str(exc))
+
+        # 11. Large PDF ingestion & zero raw JSON errors
+        try:
+            large_marker = f"LARGE-{uuid.uuid4().hex[:8]}"
+            large_pages: list[list[str]] = []
+            for p_idx in range(1, 57):
+                lines = [f"Enterprise Systems Architecture Benchmark Section {p_idx} ({large_marker})."]
+                for b_idx in range(1, 7):
+                    lines.append(
+                        f"Subsystem audit block {p_idx}.{b_idx}: deterministic pipeline telemetry, "
+                        f"vector partitioning, and verification protocol for module {p_idx}-{b_idx}."
+                    )
+                if p_idx == 54:
+                    lines.append(
+                        f"Empirical Summary ({large_marker}): the frozen hybrid ensemble reached "
+                        "PR-AUC 0.4760 on the held-out test set with ROC-AUC 0.9612."
+                    )
+                large_pages.append(lines)
+            large_pdf_bytes = _make_multipage_pdf_bytes(large_pages)
+            large_doc_id = _upload_and_wait(
+                base,
+                emp_token,
+                filename=f"large_benchmark_{large_marker}.pdf",
+                content_type="application/pdf",
+                data=large_pdf_bytes,
+                visibility="private",
+                timeout_s=max(timeout_s, 360),
+            )
+            created_docs.append((emp_token, large_doc_id))
+
+            lc_code, lc_raw, _ = _http(
+                "POST",
+                f"{base}/api/v1/chat",
+                headers={
+                    "Authorization": f"Bearer {emp_token}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body=json.dumps(
+                    {
+                        "question": f"What PR-AUC did the frozen hybrid ensemble reach on the held-out test set in {large_marker}?",
+                        "mode": "concise",
+                        "document_ids": [large_doc_id],
+                    }
+                ).encode(),
+                timeout=60.0,
+            )
+            lans, lcites, lconv = _parse_sse_final(lc_raw.decode("utf-8", errors="replace"))
+            if lconv:
+                created_convs.append((emp_token, lconv))
+
+            all_code, all_data, _ = _json("GET", f"{base}/api/v1/documents?page_size=50", token=emp_token)
+            raw_json_errors = []
+            if all_code == 200 and isinstance(all_data, dict):
+                for item in all_data.get("items") or []:
+                    err = str(item.get("error") or "")
+                    if err and ("{" in err or "resource_exhausted" in err.lower()):
+                        raw_json_errors.append(str(item.get("id")))
+
+            large_ok = (
+                lc_code == 200
+                and "0.4760" in lans
+                and any(large_marker in str(c.get("filename", "")) for c in lcites)
+                and not raw_json_errors
+            )
+            record(
+                "11. Large PDF & Safe Errors",
+                large_ok,
+                f"pages=56, chat={lc_code}, has_0.4760={'0.4760' in lans}, "
+                f"cited={len(lcites)}, raw_json_errors={len(raw_json_errors)}",
+            )
+        except Exception as exc:
+            record("11. Large PDF & Safe Errors", False, str(exc))
     finally:
         for tok, cid in created_convs:
             try:
@@ -672,6 +856,12 @@ def run_suite(
                 _json("DELETE", f"{base}/api/v1/documents/{did}", token=tok)
             except Exception:
                 pass
+        if admin_token:
+            for uid in created_user_ids:
+                try:
+                    _json("PATCH", f"{base}/api/v1/admin/users/{uid}", {"is_active": False}, token=admin_token)
+                except Exception:
+                    pass
 
     return results
 
@@ -688,8 +878,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Extended live CloudFront verification suite.")
     parser.add_argument(
         "--base-url",
-        default=os.getenv("LIVE_BASE_URL", "https://d1rtsw1l7oxz13.cloudfront.net"),
-        help="Target deployed base URL.",
+        default=os.getenv("LIVE_URL") or os.getenv("LIVE_BASE_URL") or "http://localhost:8000",
+        help="Target deployed base URL (defaults to LIVE_URL, LIVE_BASE_URL, or http://localhost:8000).",
     )
     parser.add_argument("--require-admin", action="store_true")
     parser.add_argument("--timeout", type=int, default=120)

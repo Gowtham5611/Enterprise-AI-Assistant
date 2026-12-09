@@ -276,8 +276,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Live API + RAG smoke test.")
     parser.add_argument(
         "--base-url",
-        default=os.getenv("SMOKE_BASE_URL", "http://localhost:8000"),
-        help="Target deployment base URL (CloudFront URL or http://localhost:8000).",
+        default=os.getenv("LIVE_URL") or os.getenv("SMOKE_BASE_URL") or "http://localhost:8000",
+        help="Target deployment base URL (defaults to LIVE_URL, SMOKE_BASE_URL, or localhost).",
     )
     parser.add_argument("--email", default=os.getenv("SMOKE_EMAIL", ""))
     parser.add_argument("--password", default=os.getenv("SMOKE_PASSWORD", ""))

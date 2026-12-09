@@ -54,7 +54,9 @@ async def _seed_admin() -> int:
                 changed = True
             await db.commit()
             print(
-                f"Admin user already present: {email} (role={existing.role}, updated={changed})"
+                f"Admin user already exists: {email} (role={existing.role}, updated={changed}). "
+                "To change their password, run scripts/reset_admin_password.py with "
+                "ADMIN_EMAIL and NEW_PASSWORD."
             )
             return 0
 
