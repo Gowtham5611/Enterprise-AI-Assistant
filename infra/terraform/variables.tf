@@ -67,9 +67,4 @@ variable "acm_certificate_arn" {
   description = "Optional us-east-1 ACM certificate ARN for custom_domain."
   type        = string
   default     = ""
-
-  validation {
-    condition     = (var.custom_domain == "" && var.acm_certificate_arn == "") || (var.custom_domain != "" && var.acm_certificate_arn != "")
-    error_message = "custom_domain and acm_certificate_arn must either both be set or both be empty."
-  }
 }

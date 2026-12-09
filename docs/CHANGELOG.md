@@ -2,7 +2,7 @@
 
 All notable releases for the **Enterprise AI Knowledge & Research Assistant** serverless AWS platform.
 
-## [v1.0.10] - 2026-12-09
+## [v1.0.10 – v1.0.11] - 2026-12-09
 ### Large-Document Resiliency, Optional Custom Domain & Admin Account Tools
 - Added shared DynamoDB/Redis/in-memory `EmbeddingRateLimiter` (`GEMINI_EMBED_TPM_BUDGET=24000`, `GEMINI_EMBED_QUERY_RESERVE=3000`) and batched `GeminiEmbeddingProvider` (`GEMINI_EMBED_BATCH_SIZE=32`) with `RetryInfo.retryDelay` parsing across embeddings and LLM providers.
 - Added incremental per-batch Qdrant persistence, `text_hash` same-owner deduplication, `pdf` repeated header/footer & tiny-page cleanup, and delayed SQS continuation messages (`INGEST_MAX_CONTINUATIONS=20`, `DelaySeconds=60`) so multi-megabyte PDFs resume without consuming DLQ retries or surfacing raw JSON errors in the UI.
