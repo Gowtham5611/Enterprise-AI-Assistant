@@ -326,6 +326,10 @@ def run_suite(
         status = "SKIP" if skip else ("PASS" if ok else "FAIL")
         results.append(CheckResult(name=name, status=status, detail=detail))
 
+    emp_token: str | None = None
+    emp_refresh = ""
+    emp2_token: str | None = None
+
     try:
         # 1. Auth + Registration Guard
         try:
@@ -356,28 +360,6 @@ def run_suite(
                 reg_guard_ok = r_code == 403
                 reg_guard_detail = f"reg_disabled_status={r_code}"
 
-            emp_token, emp_refresh, emp_id, emp_created = _register_or_login(
-                base,
-                email=employee_email,
-                password=employee_password,
-                name="Live Verify Employee A",
-                department="Engineering",
-                admin_token=admin_token,
-            )
-            if emp_created:
-                created_user_ids.append(emp_id)
-
-            emp2_token, _, emp2_id, emp2_created = _register_or_login(
-                base,
-                email=None,
-                password=None,
-                name="Live Verify Employee B",
-                department="Finance",
-                admin_token=admin_token,
-            )
-            if emp2_created:
-                created_user_ids.append(emp2_id)
-
             bad_code, _, _ = _json("GET", f"{base}/api/v1/documents")
             bad_tok_code, _, _ = _json(
                 "GET", f"{base}/api/v1/documents", token="invalid.jwt.token"
@@ -387,43 +369,127 @@ def run_suite(
                 f"{base}/api/v1/auth/login",
                 {"email": "nonexistent@example.com", "password": "WrongPassword123!"},
             )
-            ref_code, ref_data, _ = _json(
-                "POST", f"{base}/api/v1/auth/refresh", {"refresh_token": emp_refresh}
-            )
-            if ref_code == 200 and isinstance(ref_data, dict) and ref_data.get("access_token"):
-                emp_token = str(ref_data["access_token"])
 
-            if admin_token:
-                adm_list_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=admin_token)
-                auth_ok = (
-                    bad_code == 401
-                    and bad_tok_code == 401
-                    and wrong_code in {401, 429}
-                    and ref_code == 200
-                    and adm_list_code == 200
-                    and reg_guard_ok
-                )
+            can_auth_emp = bool(admin_token or (employee_email and employee_password) or reg_enabled)
+            if not can_auth_emp:
+                auth_ok = bad_code == 401 and bad_tok_code == 401 and wrong_code in {401, 429} and reg_guard_ok
                 record(
                     "1. Auth & Refresh",
-                    auth_ok,
+                    auth_ok and not require_admin,
                     f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
-                    f"refresh={ref_code}, admin_users={adm_list_code}, {reg_guard_detail}",
+                    f"{reg_guard_detail} (ADMIN_EMAIL/PASSWORD unset -> skipped authenticated checks)",
                 )
             else:
-                auth_ok = (
-                    bad_code == 401
-                    and bad_tok_code == 401
-                    and wrong_code in {401, 429}
-                    and ref_code == 200
-                    and reg_guard_ok
+                emp_token, emp_refresh, emp_id, emp_created = _register_or_login(
+                    base,
+                    email=employee_email,
+                    password=employee_password,
+                    name="Live Verify Employee A",
+                    department="Engineering",
+                    admin_token=admin_token,
                 )
-                msg = (
-                    f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
-                    f"refresh={ref_code}, {reg_guard_detail} (ADMIN_EMAIL/PASSWORD unset -> skipped positive admin check)"
+                if emp_created:
+                    created_user_ids.append(emp_id)
+
+                if admin_token or reg_enabled:
+                    emp2_token, _, emp2_id, emp2_created = _register_or_login(
+                        base,
+                        email=None,
+                        password=None,
+                        name="Live Verify Employee B",
+                        department="Finance",
+                        admin_token=admin_token,
+                    )
+                    if emp2_created:
+                        created_user_ids.append(emp2_id)
+
+                ref_code, ref_data, _ = _json(
+                    "POST", f"{base}/api/v1/auth/refresh", {"refresh_token": emp_refresh}
                 )
-                record("1. Auth & Refresh", auth_ok and not require_admin, msg)
+                if ref_code == 200 and isinstance(ref_data, dict) and ref_data.get("access_token"):
+                    emp_token = str(ref_data["access_token"])
+
+                if admin_token:
+                    adm_list_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=admin_token)
+                    auth_ok = (
+                        bad_code == 401
+                        and bad_tok_code == 401
+                        and wrong_code in {401, 429}
+                        and ref_code == 200
+                        and adm_list_code == 200
+                        and reg_guard_ok
+                    )
+                    record(
+                        "1. Auth & Refresh",
+                        auth_ok,
+                        f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
+                        f"refresh={ref_code}, admin_users={adm_list_code}, {reg_guard_detail}",
+                    )
+                else:
+                    auth_ok = (
+                        bad_code == 401
+                        and bad_tok_code == 401
+                        and wrong_code in {401, 429}
+                        and ref_code == 200
+                        and reg_guard_ok
+                    )
+                    msg = (
+                        f"no_tok={bad_code}, bad_tok={bad_tok_code}, wrong_pw={wrong_code}, "
+                        f"refresh={ref_code}, {reg_guard_detail} (ADMIN_EMAIL/PASSWORD unset -> skipped positive admin check)"
+                    )
+                    record("1. Auth & Refresh", auth_ok and not require_admin, msg)
         except Exception as exc:
             record("1. Auth & Refresh", False, str(exc))
+            emp_token = None
+
+        if not emp_token:
+            for check_name in (
+                "2. Documents Upload/Search/Reject",
+                "3. Chat Citations & Refusal",
+                "4. Agents Async Report Worker",
+                "5. Research Compare & Summary",
+                "6. RBAC Isolation & Admin 403",
+                "7. Rate Limiting (429 + Reset)",
+            ):
+                record(check_name, True, "skipped (requires credentials when registration disabled)", skip=True)
+            # Jump straight to unauthenticated security/UI checks 8 & 9, then skip 10 & 11
+            try:
+                _, _, h_root = _http("GET", f"{base}/")
+                _, _, h_api = _http("GET", f"{base}/api/health")
+                req_hdrs = [
+                    "strict-transport-security",
+                    "x-content-type-options",
+                    "x-frame-options",
+                    "referrer-policy",
+                ]
+                has_root = all(k in h_root for k in req_hdrs)
+                has_api = all(k in h_api for k in req_hdrs)
+                d_docs, _, _ = _http("GET", f"{base}/api/docs")
+                d_redoc, _, _ = _http("GET", f"{base}/api/redoc")
+                d_oa, _, _ = _http("GET", f"{base}/api/openapi.json")
+                record(
+                    "8. Security Headers & Hidden Docs",
+                    has_root and has_api and d_docs == 404 and d_redoc == 404 and d_oa == 404,
+                    f"root_hdrs={has_root}, api_hdrs={has_api}, docs={d_docs}, redoc={d_redoc}, openapi={d_oa}",
+                )
+            except Exception as exc:
+                record("8. Security Headers & Hidden Docs", False, str(exc))
+            try:
+                sid = str(uuid.uuid4())
+                statuses: dict[str, int] = {}
+                for route in ("/login", f"/chat/{sid}", f"/agents/{sid}", "/documents", "/research", "/admin"):
+                    rc, rbody, rh = _http("GET", f"{base}{route}")
+                    ok_html = rc == 200 and "text/html" in rh.get("content-type", "") and b"<html" in rbody.lower()
+                    statuses[route] = rc if ok_html else -rc
+                record(
+                    "9. Static Site Deep Links",
+                    all(v == 200 for v in statuses.values()),
+                    ", ".join(f"{k}={v}" for k, v in statuses.items()),
+                )
+            except Exception as exc:
+                record("9. Static Site Deep Links", False, str(exc))
+            record("10. Idempotency & Re-confirm", True, "skipped (requires credentials)", skip=True)
+            record("11. Large PDF & Safe Errors", True, "skipped (requires credentials)", skip=True)
             return results
 
         # 2. Documents (upload txt + pdf, list, search, reject oversized/disallowed, delete tested at end)
@@ -646,45 +712,56 @@ def run_suite(
             record("5. Research Compare & Summary", False, str(exc))
 
         # 6. RBAC isolation & admin 403
+        # 6. RBAC isolation & admin 403
         try:
-            admin_403_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=emp2_token)
-            doc_403_code, _, _ = _json("GET", f"{base}/api/v1/documents/{doc_a_id}", token=emp2_token)
-            c_rbac_code, c_rbac_raw, _ = _http(
-                "POST",
-                f"{base}/api/v1/chat",
-                headers={
-                    "Authorization": f"Bearer {emp2_token}",
-                    "Content-Type": "application/json",
-                    "Accept": "text/event-stream",
-                },
-                body=json.dumps(
-                    {
-                        "question": f"Provide a detailed explanation of the recovery time objective and failover drills for Project Falcon ({marker_a}).",
-                        "mode": "detailed",
-                    }
-                ).encode(),
-                timeout=60.0,
-            )
-            ans_rbac, cites_rbac, conv_rbac = _parse_sse_final(
-                c_rbac_raw.decode("utf-8", errors="replace")
-            )
-            if conv_rbac:
-                created_convs.append((emp2_token, conv_rbac))
-            no_leak = ("15 minutes" not in ans_rbac) and not any(
-                marker_a in str(c.get("filename", "")) for c in cites_rbac
-            )
-            record(
-                "6. RBAC Isolation & Admin 403",
-                admin_403_code == 403 and doc_403_code == 403 and c_rbac_code == 200 and no_leak,
-                f"admin_users={admin_403_code}, private_doc={doc_403_code}, no_leak={no_leak}",
-            )
+            rbac_tok = emp2_token or emp_token
+            admin_403_code, _, _ = _json("GET", f"{base}/api/v1/admin/users", token=rbac_tok)
+            if emp2_token:
+                doc_403_code, _, _ = _json("GET", f"{base}/api/v1/documents/{doc_a_id}", token=emp2_token)
+                c_rbac_code, c_rbac_raw, _ = _http(
+                    "POST",
+                    f"{base}/api/v1/chat",
+                    headers={
+                        "Authorization": f"Bearer {emp2_token}",
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                    },
+                    body=json.dumps(
+                        {
+                            "question": f"Provide a detailed explanation of the recovery time objective and failover drills for Project Falcon ({marker_a}).",
+                            "mode": "detailed",
+                        }
+                    ).encode(),
+                    timeout=60.0,
+                )
+                ans_rbac, cites_rbac, conv_rbac = _parse_sse_final(
+                    c_rbac_raw.decode("utf-8", errors="replace")
+                )
+                if conv_rbac:
+                    created_convs.append((emp2_token, conv_rbac))
+                no_leak = ("15 minutes" not in ans_rbac) and not any(
+                    marker_a in str(c.get("filename", "")) for c in cites_rbac
+                )
+                record(
+                    "6. RBAC Isolation & Admin 403",
+                    admin_403_code == 403 and doc_403_code == 403 and c_rbac_code == 200 and no_leak,
+                    f"admin_users={admin_403_code}, private_doc={doc_403_code}, no_leak={no_leak}",
+                )
+            else:
+                record(
+                    "6. RBAC Isolation & Admin 403",
+                    admin_403_code == 403,
+                    f"admin_users={admin_403_code} (cross-user check skipped without 2nd employee)",
+                )
         except Exception as exc:
             record("6. RBAC Isolation & Admin 403", False, str(exc))
 
         # 7. Rate limiting burst -> 429 & reset across window
         try:
+            rl_tok = emp2_token or emp_token
+
             def _ping(_idx: int) -> int:
-                c, _, _ = _json("GET", f"{base}/api/v1/documents?page_size=1", token=emp2_token)
+                c, _, _ = _json("GET", f"{base}/api/v1/documents?page_size=1", token=rl_tok)
                 return c
 
             codes: list[int] = []
@@ -695,7 +772,7 @@ def run_suite(
                 wait_s = max(2.0, 62.0 - (time.time() % 60.0))
                 time.sleep(min(wait_s, 65.0))
                 after_code, _, _ = _json(
-                    "GET", f"{base}/api/v1/documents?page_size=1", token=emp2_token
+                    "GET", f"{base}/api/v1/documents?page_size=1", token=rl_tok
                 )
             else:
                 after_code = -1
@@ -734,7 +811,7 @@ def run_suite(
         try:
             sid = str(uuid.uuid4())
             statuses: dict[str, int] = {}
-            for route in (f"/chat/{sid}", f"/agents/{sid}", "/documents", "/research", "/admin"):
+            for route in ("/login", f"/chat/{sid}", f"/agents/{sid}", "/documents", "/research", "/admin"):
                 rc, rbody, rh = _http("GET", f"{base}{route}")
                 ok_html = rc == 200 and "text/html" in rh.get("content-type", "") and b"<html" in rbody.lower()
                 statuses[route] = rc if ok_html else -rc
@@ -773,16 +850,16 @@ def run_suite(
         except Exception as exc:
             record("10. Idempotency & Re-confirm", False, str(exc))
 
-        # 11. Large PDF ingestion & zero raw JSON errors
+        # 11. Large PDF ingestion (~40k tokens across 56 pages) & zero raw JSON errors
         try:
             large_marker = f"LARGE-{uuid.uuid4().hex[:8]}"
             large_pages: list[list[str]] = []
             for p_idx in range(1, 57):
                 lines = [f"Enterprise Systems Architecture Benchmark Section {p_idx} ({large_marker})."]
-                for b_idx in range(1, 7):
+                for b_idx in range(1, 29):
                     lines.append(
-                        f"Subsystem audit block {p_idx}.{b_idx}: deterministic pipeline telemetry, "
-                        f"vector partitioning, and verification protocol for module {p_idx}-{b_idx}."
+                        f"Block {p_idx}.{b_idx}: deterministic pipeline telemetry, vector partitioning, "
+                        f"and resilience protocol for subsystem {p_idx}-{b_idx}."
                     )
                 if p_idx == 54:
                     lines.append(
@@ -798,7 +875,7 @@ def run_suite(
                 content_type="application/pdf",
                 data=large_pdf_bytes,
                 visibility="private",
-                timeout_s=max(timeout_s, 360),
+                timeout_s=max(timeout_s, 420),
             )
             created_docs.append((emp_token, large_doc_id))
 

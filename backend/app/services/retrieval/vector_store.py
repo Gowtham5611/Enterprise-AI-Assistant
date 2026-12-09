@@ -36,6 +36,7 @@ from app.services.retrieval.embeddings import encode_sparse_bm25, get_active_emb
 logger = get_logger(__name__)
 
 _qdrant_client: QdrantClient | None = None
+_text_hash_index_ensured: set[str] = set()
 
 
 @dataclass
@@ -117,6 +118,7 @@ def set_qdrant_client(client: QdrantClient | None) -> None:
     """Override the Qdrant client (used in unit tests)."""
     global _qdrant_client
     _qdrant_client = client
+    _text_hash_index_ensured.clear()
 
 
 def ensure_collection(vector_size: int = 384) -> str:
@@ -154,6 +156,17 @@ def ensure_collection(vector_size: int = 384) -> str:
                 field_schema=PayloadSchemaType.KEYWORD,
             )
         logger.info("qdrant_collection_created", collection=collection, dim=vector_size)
+        _text_hash_index_ensured.add(collection)
+    elif collection not in _text_hash_index_ensured:
+        try:
+            client.create_payload_index(
+                collection_name=collection,
+                field_name="text_hash",
+                field_schema=PayloadSchemaType.KEYWORD,
+            )
+            _text_hash_index_ensured.add(collection)
+        except Exception as exc:
+            logger.debug("qdrant_text_hash_index_skipped", error=str(exc))
     return collection
 
 

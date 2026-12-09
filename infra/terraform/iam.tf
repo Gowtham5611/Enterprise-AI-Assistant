@@ -111,13 +111,13 @@ resource "aws_iam_role_policy" "ingest_worker_policy" {
       },
       {
         Effect   = "Allow"
-        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility", "sqs:SendMessage"]
         Resource = aws_sqs_queue.ingest.arn
       },
       {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-        Resource = aws_dynamodb_table.jobs.arn
+        Resource = [aws_dynamodb_table.jobs.arn, aws_dynamodb_table.ratelimit.arn, aws_dynamodb_table.cache.arn]
       },
       {
         Effect = "Allow"
@@ -167,7 +167,7 @@ resource "aws_iam_role_policy" "report_worker_policy" {
       {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-        Resource = aws_dynamodb_table.jobs.arn
+        Resource = [aws_dynamodb_table.jobs.arn, aws_dynamodb_table.ratelimit.arn]
       },
       {
         Effect = "Allow"
