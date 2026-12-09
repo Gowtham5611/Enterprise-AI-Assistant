@@ -16,26 +16,36 @@ logger = get_logger(__name__)
 
 
 async def _handle_ingest_message(payload: dict[str, Any]) -> None:
+    import inspect
+
+    from app.services.retrieval.embed_limiter import sanitize_provider_error
+
     doc_id = str(payload["document_id"])
+    continuation = int(payload.get("continuation", 0) or 0)
     store = get_job_store()
     await store.update_job(
         doc_id,
         job_type="ingest",
         document_id=doc_id,
         status="PROCESSING",
-        stage="processing",
-        progress_percent=10,
+        stage="processing" if continuation == 0 else "resuming processing",
+        progress_percent=10 if continuation == 0 else None,
     )
     try:
-        await ingest_document(doc_id)
-        await store.update_job(
-            doc_id,
-            job_type="ingest",
-            document_id=doc_id,
-            status="READY",
-            stage="indexed",
-            progress_percent=100,
-        )
+        sig = inspect.signature(ingest_document)
+        kwargs: dict[str, Any] = {}
+        if "continuation" in sig.parameters:
+            kwargs["continuation"] = continuation
+        outcome = await ingest_document(doc_id, **kwargs)
+        if outcome != "continued":
+            await store.update_job(
+                doc_id,
+                job_type="ingest",
+                document_id=doc_id,
+                status="READY",
+                stage="indexed",
+                progress_percent=100,
+            )
     except Exception as exc:
         await store.update_job(
             doc_id,
@@ -43,7 +53,7 @@ async def _handle_ingest_message(payload: dict[str, Any]) -> None:
             document_id=doc_id,
             status="FAILED",
             stage="failed",
-            error=str(exc)[:1000],
+            error=sanitize_provider_error(exc) or "Document processing failed",
         )
         raise
 

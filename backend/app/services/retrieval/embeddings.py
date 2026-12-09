@@ -41,6 +41,10 @@ class EmbeddingProvider(ABC):
         """Embed a single query text into a normalized vector."""
         return self.embed_documents([text])[0]
 
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        """Embed one or more search queries into normalized vectors."""
+        return self.embed_documents(texts) if texts else []
+
 
 class LocalSentenceTransformerProvider(EmbeddingProvider):
     """Local dense embedding provider (SentenceTransformer, with FastEmbed ONNX for BAAI/bge-*)."""
@@ -105,51 +109,146 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
-    """Google Gemini embeddings API provider with exponential backoff."""
+    """Google Gemini embeddings API provider with batching, shared TPM budget, and retry hints."""
 
     def __init__(
         self,
         api_key: str,
         model: str | None = None,
         dimension: int | None = None,
+        batch_size: int | None = None,
+        limiter: Any | None = None,
     ) -> None:
         settings = get_settings()
         self.api_key = api_key
         self.model = model or settings.GEMINI_EMBEDDING_MODEL
         self.dimension = dimension or settings.EMBEDDING_DIMENSION
+        self.batch_size = max(1, int(batch_size or settings.GEMINI_EMBED_BATCH_SIZE))
+        self._limiter = limiter
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        import time
+    def _get_limiter(self) -> Any:
+        if self._limiter is not None:
+            return self._limiter
+        from app.services.retrieval.embed_limiter import get_embedding_rate_limiter
 
+        return get_embedding_rate_limiter()
+
+    def _call_batch_api(self, batch: list[str]) -> list[list[float]]:
         from google import genai
 
         client = genai.Client(api_key=self.api_key)
-        vectors: list[list[float]] = []
-        for text in texts:
-            last_exc: Exception | None = None
-            for attempt in range(3):
-                try:
-                    resp = client.models.embed_content(
-                        model=self.model,
-                        contents=text,
-                        config={"output_dimensionality": self.dimension},
+        resp = client.models.embed_content(
+            model=self.model,
+            contents=batch if len(batch) > 1 else batch[0],
+            config={"output_dimensionality": self.dimension},
+        )
+        embeddings = getattr(resp, "embeddings", None) or []
+        return [_l2_normalize(list(item.values)) for item in embeddings]
+
+    def _embed_single_batch(
+        self,
+        batch: list[str],
+        *,
+        is_query: bool = False,
+        deadline_monotonic: float | None = None,
+        on_rate_wait: Any | None = None,
+    ) -> list[list[float]]:
+        import random
+        import time
+
+        from app.services.retrieval.embed_limiter import (
+            RateLimitBudgetTimeoutError,
+            estimate_tokens_for_texts,
+            extract_retry_delay_seconds,
+            is_rate_limit_error,
+            is_transient_provider_error,
+        )
+
+        limiter = self._get_limiter()
+        est_tokens = estimate_tokens_for_texts(batch)
+        max_attempts_no_deadline = 8
+        attempt = 0
+
+        while True:
+            limiter.acquire(
+                est_tokens,
+                is_query=is_query,
+                deadline_monotonic=deadline_monotonic,
+                on_wait=on_rate_wait,
+            )
+            try:
+                vecs = self._call_batch_api(batch)
+                if len(vecs) != len(batch):
+                    raise RuntimeError(
+                        f"Gemini batch embedding returned {len(vecs)}/{len(batch)} vectors"
                     )
-                    emb = resp.embeddings[0].values
-                    vectors.append(_l2_normalize(list(emb)))
-                    last_exc = None
-                    break
-                except Exception as exc:
-                    last_exc = exc
-                    if attempt < 2:
-                        time.sleep(1.0 * (2**attempt))
-            if last_exc is not None:
-                raise RuntimeError(
-                    f"Gemini embedding call failed for model '{self.model}' after 3 attempts: "
-                    f"{last_exc}"
-                ) from last_exc
+                return vecs
+            except Exception as exc:
+                if isinstance(exc, RateLimitBudgetTimeoutError):
+                    raise
+                if not is_transient_provider_error(exc):
+                    raise RuntimeError(
+                        f"Gemini embedding call failed for model '{self.model}': {exc}"
+                    ) from exc
+
+                jitter = random.uniform(0.5, 2.0)
+                if is_rate_limit_error(exc):
+                    hint = extract_retry_delay_seconds(exc)
+                    base_wait = hint if hint is not None else min(60.0, 15.0 * (2**attempt))
+                    wait_s = max(1.0, base_wait + jitter)
+                else:
+                    wait_s = min(30.0, 1.0 * (2**attempt)) + (jitter * 0.25)
+
+                if deadline_monotonic is not None:
+                    if time.monotonic() + wait_s > deadline_monotonic:
+                        raise RateLimitBudgetTimeoutError(wait_s, str(exc)) from exc
+                elif attempt >= max_attempts_no_deadline - 1:
+                    raise RuntimeError(
+                        f"Gemini embedding call failed for model '{self.model}' after "
+                        f"{attempt + 1} attempts: {exc}"
+                    ) from exc
+
+                if on_rate_wait is not None and is_rate_limit_error(exc):
+                    on_rate_wait(wait_s)
+                logger.warning(
+                    "gemini_embedding_retry",
+                    model=self.model,
+                    attempt=attempt + 1,
+                    wait_seconds=round(wait_s, 2),
+                    batch_size=len(batch),
+                    error=str(exc)[:300],
+                )
+                time.sleep(wait_s)
+                attempt += 1
+
+    def embed_documents(
+        self,
+        texts: list[str],
+        *,
+        is_query: bool = False,
+        deadline_monotonic: float | None = None,
+        on_rate_wait: Any | None = None,
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        vectors: list[list[float]] = []
+        for idx in range(0, len(texts), self.batch_size):
+            batch = texts[idx : idx + self.batch_size]
+            vectors.extend(
+                self._embed_single_batch(
+                    batch,
+                    is_query=is_query,
+                    deadline_monotonic=deadline_monotonic,
+                    on_rate_wait=on_rate_wait,
+                )
+            )
         return vectors
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text], is_query=True)[0]
+
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        return self.embed_documents(texts, is_query=True) if texts else []
 
 
 class HashFallbackEmbeddingProvider(EmbeddingProvider):

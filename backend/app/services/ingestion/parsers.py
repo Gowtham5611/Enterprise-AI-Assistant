@@ -263,30 +263,36 @@ def parse_pdf(
                 raw_pages[page_pos] = (idx, ocr_text, tables_md)
                 ocr_used_pages.add(idx)
 
-    # Strip repeated headers and footers across multi-page PDFs
-    first_lines: Counter[str] = Counter()
-    last_lines: Counter[str] = Counter()
+    # Strip repeated headers and footers across multi-page PDFs (>30% of pages)
+    top_lines: Counter[str] = Counter()
+    bottom_lines: Counter[str] = Counter()
     for _, text, _ in raw_pages:
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if lines:
-            if len(lines[0]) <= 120:
-                first_lines[lines[0]] += 1
-            if len(lines[-1]) <= 120:
-                last_lines[lines[-1]] += 1
+        if not lines:
+            continue
+        for candidate in lines[:2]:
+            if len(candidate) <= 120:
+                top_lines[candidate] += 1
+        for candidate in lines[-2:]:
+            if len(candidate) <= 120:
+                bottom_lines[candidate] += 1
 
-    min_repeat = max(2, int(len(raw_pages) * 0.3))
-    repeated_headers = {k for k, v in first_lines.items() if v >= min_repeat}
-    repeated_footers = {k for k, v in last_lines.items() if v >= min_repeat}
+    min_repeat = max(2, int(len(raw_pages) * 0.3) + 1) if len(raw_pages) > 3 else 2
+    repeated_headers = {k for k, v in top_lines.items() if len(raw_pages) > 2 and v >= min_repeat}
+    repeated_footers = {
+        k for k, v in bottom_lines.items() if len(raw_pages) > 2 and v >= min_repeat
+    }
 
     pages: list[ParsedPage] = []
     for idx, text, tables_md in raw_pages:
         cleaned_lines: list[str] = []
-        lines = text.splitlines()
-        for i, line in enumerate(lines):
+        non_empty = [ln for ln in text.splitlines() if ln.strip()]
+        n_non_empty = len(non_empty)
+        for pos, line in enumerate(non_empty):
             stripped = line.strip()
-            if i == 0 and stripped in repeated_headers:
+            if pos < 2 and stripped in repeated_headers:
                 continue
-            if i == len(lines) - 1 and stripped in repeated_footers:
+            if pos >= max(0, n_non_empty - 2) and stripped in repeated_footers:
                 continue
             if _is_noise_line(stripped):
                 continue
@@ -297,6 +303,8 @@ def parse_pdf(
             cleaned_text = (
                 f"{cleaned_text}\n\n{table_block}".strip() if cleaned_text else table_block
             )
+        if len(raw_pages) > 1 and len("".join(cleaned_text.split())) < 15 and not tables_md:
+            continue
         pages.append(
             ParsedPage(
                 page_number=idx,

@@ -34,6 +34,24 @@ export interface DocumentItem {
   updated_at: string;
 }
 
+function formatDocumentError(err?: string | null): string | null {
+  if (!err) return null;
+  const trimmed = err.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.includes("{") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("traceback") ||
+    lower.includes("http://") ||
+    lower.includes("https://") ||
+    trimmed.length > 180
+  ) {
+    return "Document processing encountered an upstream service error; click Retry to resume.";
+  }
+  return trimmed;
+}
+
 function statusVariant(status: string) {
   switch (status) {
     case "indexed":
@@ -103,8 +121,10 @@ export function DocumentsTable({
                     {doc.filename}
                   </span>
                 </div>
-                {doc.error && (
-                  <p className="mt-1 text-xs text-destructive">{doc.error}</p>
+                {formatDocumentError(doc.error) && (
+                  <p className="mt-1 text-xs text-destructive">
+                    {formatDocumentError(doc.error)}
+                  </p>
                 )}
               </td>
               <td className="px-4 py-3">
@@ -122,7 +142,7 @@ export function DocumentsTable({
                       </Button>
                     )}
                   </div>
-                  {["queued", "parsing", "chunking", "embedding"].includes(doc.status) && (
+                  {["queued", "processing", "parsing", "chunking", "embedding"].includes(doc.status) && (
                     <div className="space-y-1">
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                         <div

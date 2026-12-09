@@ -17,7 +17,7 @@ class QueueBackend(ABC):
     """Unified background job queueing interface."""
 
     @abstractmethod
-    def enqueue_ingest(self, payload: dict[str, Any]) -> str | None:
+    def enqueue_ingest(self, payload: dict[str, Any], *, delay_seconds: int = 0) -> str | None:
         """Enqueue a document ingestion job."""
 
     @abstractmethod
@@ -28,7 +28,7 @@ class QueueBackend(ABC):
 class CeleryQueueBackend(QueueBackend):
     """Enqueue jobs onto the local asyncio worker (dev fallback) or Celery."""
 
-    def enqueue_ingest(self, payload: dict[str, Any]) -> str | None:
+    def enqueue_ingest(self, payload: dict[str, Any], *, delay_seconds: int = 0) -> str | None:
         from app.workers.local_worker import enqueue_local_ingestion, is_dev_mode
         from app.workers.tasks import process_document_task
 
@@ -37,7 +37,11 @@ class CeleryQueueBackend(QueueBackend):
         if is_dev_mode() or settings.ALLOW_LOCAL_FALLBACKS:
             enqueue_local_ingestion(doc_id)
             return doc_id
-        res = process_document_task.delay(doc_id)
+        res = (
+            process_document_task.apply_async(args=[doc_id], countdown=delay_seconds)
+            if delay_seconds > 0
+            else process_document_task.delay(doc_id)
+        )
         return str(getattr(res, "id", doc_id))
 
     def enqueue_report(self, payload: dict[str, Any]) -> str | None:
@@ -73,17 +77,20 @@ class SQSQueueBackend(QueueBackend):
             )
         return self._client
 
-    def _send(self, queue_url: str, payload: dict[str, Any]) -> str:
+    def _send(self, queue_url: str, payload: dict[str, Any], delay_seconds: int = 0) -> str:
         if not queue_url:
             raise ValueError("Target SQS queue URL is not configured")
-        resp = self._get_client().send_message(
-            QueueUrl=queue_url,
-            MessageBody=json.dumps(payload),
-        )
+        kwargs: dict[str, Any] = {
+            "QueueUrl": queue_url,
+            "MessageBody": json.dumps(payload),
+        }
+        if delay_seconds > 0:
+            kwargs["DelaySeconds"] = min(900, int(delay_seconds))
+        resp = self._get_client().send_message(**kwargs)
         return str(resp.get("MessageId", ""))
 
-    def enqueue_ingest(self, payload: dict[str, Any]) -> str | None:
-        return self._send(self.ingest_queue_url, payload)
+    def enqueue_ingest(self, payload: dict[str, Any], *, delay_seconds: int = 0) -> str | None:
+        return self._send(self.ingest_queue_url, payload, delay_seconds=delay_seconds)
 
     def enqueue_report(self, payload: dict[str, Any]) -> str | None:
         return self._send(self.report_queue_url, payload)

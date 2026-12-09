@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,12 @@ from app.services.ingestion.parsers import ParsedPage
 
 logger = get_logger(__name__)
 
-GRAPH_PATH = Path(__file__).resolve().parents[3] / ".qdrant_data" / "knowledge_graph.json"
+_DEFAULT_GRAPH_DIR = (
+    Path(tempfile.gettempdir()) / ".qdrant_data"
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    else Path(__file__).resolve().parents[3] / ".qdrant_data"
+)
+GRAPH_PATH = _DEFAULT_GRAPH_DIR / "knowledge_graph.json"
 
 ENTITY_TYPES = (
     "Person",

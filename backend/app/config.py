@@ -71,6 +71,13 @@ class Settings(BaseSettings):
     GEMINI_HELPER_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIMENSION: int = 768
+    GEMINI_EMBED_TPM_BUDGET: int = 24000
+    GEMINI_EMBED_QUERY_RESERVE: int = 3000
+    GEMINI_EMBED_BATCH_SIZE: int = 32
+    INGEST_MAX_CONTINUATIONS: int = 20
+    INGEST_CONTINUATION_DELAY_SECONDS: int = 60
+    INGEST_SAFETY_MARGIN_SECONDS: int = 45
+    REGISTRATION_ENABLED: bool | None = None
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
     GROQ_API_KEY: str = ""
@@ -111,6 +118,7 @@ class Settings(BaseSettings):
     # AWS Serverless Resources (used when DEPLOY_MODE=aws or LocalStack)
     AWS_REGION: str = "ap-south-1"
     AWS_ENDPOINT_URL: str = ""
+    CUSTOM_DOMAIN: str = ""
     S3_BUCKET: str = ""
     PRESIGNED_URL_TTL_SECONDS: int = 300
     SQS_QUEUE_URL: str = ""
@@ -153,6 +161,13 @@ class Settings(BaseSettings):
     @property
     def active_gemini_chat_model(self) -> str:
         return self.GEMINI_CHAT_MODEL or self.GEMINI_MODEL
+
+    @property
+    def registration_is_enabled(self) -> bool:
+        """Public self-registration is enabled locally by default and disabled in AWS mode."""
+        if self.REGISTRATION_ENABLED is not None:
+            return bool(self.REGISTRATION_ENABLED)
+        return not self.is_aws_mode
 
 
 @lru_cache

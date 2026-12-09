@@ -176,7 +176,7 @@ class DynamoDBJobStore(JobStatusStore):
             nk = f"#k{idx}"
             nv = f":v{idx}"
             names[nk] = k
-            if k in {"progress_percent", "ttl"}:
+            if k in {"progress_percent", "ttl", "chunks_done", "chunks_total"}:
                 values[nv] = {"N": str(int(v))}
             elif k == "result":
                 values[nv] = {"S": json.dumps(v)}

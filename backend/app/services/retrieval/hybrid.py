@@ -97,7 +97,7 @@ async def hybrid_retrieve(
 
     provider = await get_active_embedding_provider(db)
 
-    dense_vecs = provider.embed_documents(queries)
+    dense_vecs = provider.embed_queries(queries)
     sparse_vecs = encode_sparse_bm25(queries)
 
     all_lists: list[list[RetrievedChunk]] = []

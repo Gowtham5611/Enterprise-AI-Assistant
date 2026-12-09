@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import inspect
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +14,7 @@ from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
+    MatchAny,
     MatchValue,
     Modifier,
     PayloadSchemaType,
@@ -142,6 +146,7 @@ def ensure_collection(vector_size: int = 384) -> str:
             "allowed_roles",
             "owner_id",
             "chunk_type",
+            "text_hash",
         ):
             client.create_payload_index(
                 collection_name=collection,
@@ -152,48 +157,199 @@ def ensure_collection(vector_size: int = 384) -> str:
     return collection
 
 
+def _chunk_point_id(chunk: DocumentChunk, doc_hash: str) -> str:
+    id_seed = (
+        f"{doc_hash}:{chunk.chunk_index}"
+        if doc_hash
+        else f"{chunk.document_id}:{chunk.chunk_index}"
+    )
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, id_seed))
+
+
+def _chunk_text_hash(chunk: DocumentChunk) -> str:
+    raw = (chunk.search_text or chunk.text or "").encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _existing_point_ids(
+    client: QdrantClient, collection: str, point_ids: list[str]
+) -> set[str]:
+    """Return subset of `point_ids` already persisted in Qdrant for resume support."""
+    found: set[str] = set()
+    if not point_ids:
+        return found
+    for idx in range(0, len(point_ids), 100):
+        slice_ids = point_ids[idx : idx + 100]
+        try:
+            pts = client.retrieve(
+                collection_name=collection,
+                ids=slice_ids,
+                with_payload=False,
+                with_vectors=False,
+            )
+            for p in pts or []:
+                found.add(str(p.id))
+        except Exception as exc:
+            logger.debug("qdrant_resume_lookup_skipped", error=str(exc))
+            return found
+    return found
+
+
+def _lookup_owner_text_vectors(
+    client: QdrantClient,
+    collection: str,
+    owner_id: str,
+    text_hashes: list[str],
+) -> dict[str, list[float]]:
+    """Reuse dense vectors already indexed by the same owner for identical chunk text."""
+    cached: dict[str, list[float]] = {}
+    unique_hashes = list({h for h in text_hashes if h})
+    if not owner_id or not unique_hashes:
+        return cached
+    for idx in range(0, len(unique_hashes), 64):
+        batch_hashes = unique_hashes[idx : idx + 64]
+        try:
+            pts, _ = client.scroll(
+                collection_name=collection,
+                scroll_filter=Filter(
+                    must=[
+                        FieldCondition(key="owner_id", match=MatchValue(value=str(owner_id))),
+                        FieldCondition(key="text_hash", match=MatchAny(any=batch_hashes)),
+                    ]
+                ),
+                limit=len(batch_hashes) * 2,
+                with_payload=["text_hash"],
+                with_vectors=["dense"],
+            )
+            for pt in pts or []:
+                pl = pt.payload or {}
+                th = str(pl.get("text_hash", ""))
+                vec = pt.vector
+                dense = vec.get("dense") if isinstance(vec, dict) else vec
+                if th and isinstance(dense, list) and th not in cached:
+                    cached[th] = [float(x) for x in dense]
+        except Exception as exc:
+            logger.debug("qdrant_owner_hash_lookup_skipped", error=str(exc))
+            return cached
+    return cached
+
+
+def _call_embed_documents(
+    provider: Any,
+    texts: list[str],
+    *,
+    deadline_monotonic: float | None = None,
+    on_rate_wait: Any | None = None,
+) -> list[list[float]]:
+    sig = inspect.signature(provider.embed_documents)
+    kwargs: dict[str, Any] = {}
+    if "deadline_monotonic" in sig.parameters:
+        kwargs["deadline_monotonic"] = deadline_monotonic
+    if "on_rate_wait" in sig.parameters:
+        kwargs["on_rate_wait"] = on_rate_wait
+    return list(provider.embed_documents(texts, **kwargs))
+
+
 async def upsert_document_chunks(
     db: AsyncSession | None,
     document_id: uuid.UUID,
     chunks: list[DocumentChunk],
     doc_hash: str = "",
-    batch_size: int = 64,
+    batch_size: int | None = None,
     on_batch: Any | None = None,
+    *,
+    clear_existing: bool = True,
+    deadline_monotonic: float | None = None,
+    on_rate_wait: Any | None = None,
 ) -> int:
-    """Embed and upsert document chunks in batches of 64 into Qdrant."""
+    """Embed and upsert document chunks incrementally into Qdrant with resume support."""
     if not chunks:
         return 0
+
+    settings = get_settings()
+    effective_batch = max(1, int(batch_size or settings.GEMINI_EMBED_BATCH_SIZE))
 
     provider = await get_active_embedding_provider(db)
     collection = ensure_collection(provider.dimension)
     client = get_qdrant_client()
 
-    # Delete existing vectors for idempotent re-indexing
-    await delete_document_vectors(document_id)
+    if clear_existing:
+        await delete_document_vectors(document_id)
+        existing_ids: set[str] = set()
+    else:
+        all_ids = [_chunk_point_id(c, doc_hash) for c in chunks]
+        existing_ids = _existing_point_ids(client, collection, all_ids)
 
-    total_batches = max(1, (len(chunks) + batch_size - 1) // batch_size)
-    total_points = 0
+    total_chunks = len(chunks)
+    pending: list[tuple[DocumentChunk, str, str]] = []
+    for chunk in chunks:
+        pid = _chunk_point_id(chunk, doc_hash)
+        if pid in existing_ids:
+            continue
+        pending.append((chunk, pid, _chunk_text_hash(chunk)))
+
+    done_count = total_chunks - len(pending)
+    if existing_ids:
+        logger.info(
+            "qdrant_resume_skipping_existing",
+            document_id=str(document_id),
+            skipped=done_count,
+            remaining=len(pending),
+        )
+        if on_batch is not None:
+            res = on_batch(done_count, total_chunks)
+            if inspect.isawaitable(res):
+                await res
+
+    if not pending:
+        return total_chunks
+
+    owner_id = str(chunks[0].owner_id)
+    reusable_vectors = _lookup_owner_text_vectors(
+        client,
+        collection,
+        owner_id,
+        [th for _, _, th in pending],
+    )
+
+    total_batches = max(1, (len(pending) + effective_batch - 1) // effective_batch)
     for batch_idx in range(total_batches):
-        batch_chunks = chunks[batch_idx * batch_size : (batch_idx + 1) * batch_size]
-        texts = [c.search_text or c.text for c in batch_chunks]
-        dense_vecs = provider.embed_documents(texts)
-        sparse_vecs = encode_sparse_bm25(texts)
+        slice_items = pending[batch_idx * effective_batch : (batch_idx + 1) * effective_batch]
+        texts_all = [c.search_text or c.text for c, _, _ in slice_items]
+        sparse_vecs = encode_sparse_bm25(texts_all)
+
+        to_embed_indices: list[int] = []
+        to_embed_texts: list[str] = []
+        dense_by_pos: list[list[float] | None] = [None] * len(slice_items)
+
+        for pos, (chunk, _pid, th) in enumerate(slice_items):
+            if th in reusable_vectors and len(reusable_vectors[th]) == provider.dimension:
+                dense_by_pos[pos] = reusable_vectors[th]
+            else:
+                to_embed_indices.append(pos)
+                to_embed_texts.append(chunk.search_text or chunk.text)
+
+        if to_embed_texts:
+            embedded = await asyncio.to_thread(
+                _call_embed_documents,
+                provider,
+                to_embed_texts,
+                deadline_monotonic=deadline_monotonic,
+                on_rate_wait=on_rate_wait,
+            )
+            for idx_pos, vec in zip(to_embed_indices, embedded, strict=False):
+                dense_by_pos[idx_pos] = vec
+                reusable_vectors[slice_items[idx_pos][2]] = vec
 
         points: list[PointStruct] = []
-        for chunk, dense, (sp_idx, sp_val) in zip(
-            batch_chunks, dense_vecs, sparse_vecs, strict=False
+        for (chunk, point_id, th), dense, (sp_idx, sp_val) in zip(
+            slice_items, dense_by_pos, sparse_vecs, strict=False
         ):
-            id_seed = (
-                f"{doc_hash}:{chunk.chunk_index}"
-                if doc_hash
-                else f"{chunk.document_id}:{chunk.chunk_index}"
-            )
-            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, id_seed))
             points.append(
                 PointStruct(
                     id=point_id,
                     vector={
-                        "dense": dense,
+                        "dense": dense or [0.0] * provider.dimension,
                         "sparse": SparseVector(indices=sp_idx, values=sp_val),
                     },
                     payload={
@@ -203,6 +359,7 @@ async def upsert_document_chunks(
                         "section_title": chunk.section_title,
                         "chunk_index": chunk.chunk_index,
                         "text": chunk.text,
+                        "text_hash": th,
                         "department": chunk.department,
                         "visibility": chunk.visibility,
                         "allowed_roles": chunk.allowed_roles,
@@ -217,10 +374,12 @@ async def upsert_document_chunks(
                 )
             )
         client.upsert(collection_name=collection, points=points, wait=True)
-        total_points += len(points)
+        done_count += len(points)
         if on_batch is not None:
-            on_batch(batch_idx + 1, total_batches)
-    return total_points
+            res = on_batch(done_count, total_chunks)
+            if inspect.isawaitable(res):
+                await res
+    return total_chunks
 
 
 async def update_document_permissions_in_qdrant(

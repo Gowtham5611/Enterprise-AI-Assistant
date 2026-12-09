@@ -151,7 +151,20 @@ def _split_preserving_lines(text: str, target_tokens: int, overlap_tokens: int) 
         if tail:
             chunks.append(tail)
 
-    return chunks
+    # Merge tiny trailing or isolated chunks (< 60 tokens) with adjacent chunks on the same page
+    if len(chunks) <= 1:
+        return chunks
+    merged: list[str] = []
+    for piece in chunks:
+        if (
+            merged
+            and (estimate_tokens(piece) < 60 or estimate_tokens(merged[-1]) < 60)
+            and estimate_tokens(merged[-1]) + estimate_tokens(piece) <= target_tokens + 150
+        ):
+            merged[-1] = f"{merged[-1]}\n{piece}".strip()
+        else:
+            merged.append(piece)
+    return merged
 
 
 def chunk_pages(

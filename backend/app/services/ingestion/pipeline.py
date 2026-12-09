@@ -28,8 +28,14 @@ INGESTION_DURATION = Histogram(
 )
 
 
-async def ingest_document(document_id: str, *, force: bool = False) -> None:
-    """Run the full ingestion pipeline for a single document (idempotent by content_hash)."""
+async def ingest_document(
+    document_id: str,
+    *,
+    force: bool = False,
+    continuation: int = 0,
+    deadline_monotonic: float | None = None,
+) -> str:
+    """Run resumable, rate-limit-aware ingestion; returns 'indexed' or 'continued'."""
     start = time.perf_counter()
     doc_uuid = uuid.UUID(document_id)
     factory = get_session_factory()
@@ -64,7 +70,7 @@ async def ingest_document(document_id: str, *, force: bool = False) -> None:
                 logger.info(
                     "ingest_idempotent_skip", document_id=document_id, content_hash=file_hash
                 )
-                return
+                return "indexed"
             doc.content_hash = file_hash
 
             if not force:
@@ -96,7 +102,7 @@ async def ingest_document(document_id: str, *, force: bool = False) -> None:
                         source_id=str(existing_dup.id),
                         content_hash=file_hash,
                     )
-                    return
+                    return "indexed"
 
             def _on_page(done: int, total: int) -> None:
                 pct = 5 + int(30 * (done / max(1, total)))
@@ -241,43 +247,125 @@ async def ingest_document(document_id: str, *, force: bool = False) -> None:
                     )
                     await contextualize_chunks(chunks, doc_title=doc_title, llm=None)
 
-            doc.status = "embedding"
-            doc.stage = "embedding"
+            doc.status = "processing"
+            doc.stage = f"Processing: 0 of {len(chunks)} sections indexed"
             doc.progress_percent = 65
             await db.commit()
 
-            # Index chunks in Qdrant in batches of 64 with retry + backoff
+            # Index chunks incrementally in Qdrant with resume + shared TPM rate limiting
             try:
+                from app.services.job_store import get_job_store
+                from app.services.queue_backend import get_queue_backend
+                from app.services.retrieval.embed_limiter import RateLimitBudgetTimeoutError
                 from app.services.retrieval.vector_store import upsert_document_chunks
 
                 doc_sig = f"{file_hash}:{cfg.EMBEDDING_MODEL}"
+                total_chunks = len(chunks)
+                progress_state = {"done": 0, "total": total_chunks}
+                clear_existing = bool(force or (prev_hash is not None and prev_hash != file_hash))
+                loop = asyncio.get_running_loop()
+                job_store = get_job_store()
 
-                def _on_batch(done: int, total: int) -> None:
-                    doc.stage = f"embedding batch {done}/{total}"
-                    doc.progress_percent = min(95, 65 + int(30 * (done / max(1, total))))
-
-                last_err: Exception | None = None
-                for attempt in range(3):
+                async def _update_job_safe(**fields: object) -> None:
                     try:
-                        await asyncio.wait_for(
-                            upsert_document_chunks(
-                                db,
-                                doc.id,
-                                chunks,
-                                doc_hash=doc_sig,
-                                batch_size=64,
-                                on_batch=_on_batch,
-                            ),
-                            timeout=180.0,
+                        await job_store.update_job(
+                            document_id,
+                            job_type="ingest",
+                            document_id=document_id,
+                            **fields,
                         )
-                        last_err = None
-                        break
-                    except Exception as exc:
-                        last_err = exc
-                        if attempt < 2:
-                            await asyncio.sleep(1.0 * (2**attempt))
-                if last_err is not None:
-                    raise last_err
+                    except Exception as job_exc:
+                        logger.debug("ingest_job_store_update_skipped", error=str(job_exc))
+
+                await _update_job_safe(
+                    status="PROCESSING",
+                    stage=doc.stage,
+                    progress_percent=65,
+                    chunks_done=0,
+                    chunks_total=total_chunks,
+                )
+
+                async def _on_batch(done: int, total: int) -> None:
+                    progress_state["done"] = done
+                    progress_state["total"] = total
+                    doc.status = "processing"
+                    doc.stage = f"Processing: {done} of {total} sections indexed"
+                    doc.progress_percent = min(95, 65 + int(30 * (done / max(1, total))))
+                    await db.commit()
+                    await _update_job_safe(
+                        status="PROCESSING",
+                        stage=doc.stage,
+                        progress_percent=doc.progress_percent,
+                        chunks_done=done,
+                        chunks_total=total,
+                    )
+
+                async def _mark_rate_wait() -> None:
+                    doc.status = "processing"
+                    doc.stage = "Waiting for the embedding service, resuming automatically"
+                    await db.commit()
+                    await _update_job_safe(
+                        status="PROCESSING",
+                        stage=doc.stage,
+                        progress_percent=doc.progress_percent,
+                        chunks_done=progress_state["done"],
+                        chunks_total=progress_state["total"],
+                    )
+
+                def _on_rate_wait(_wait_s: float) -> None:
+                    try:
+                        fut = asyncio.run_coroutine_threadsafe(_mark_rate_wait(), loop)
+                        fut.result(timeout=5.0)
+                    except Exception:
+                        pass
+
+                try:
+                    await upsert_document_chunks(
+                        db,
+                        doc.id,
+                        chunks,
+                        doc_hash=doc_sig,
+                        batch_size=cfg.GEMINI_EMBED_BATCH_SIZE,
+                        on_batch=_on_batch,
+                        clear_existing=clear_existing,
+                        deadline_monotonic=deadline_monotonic,
+                        on_rate_wait=_on_rate_wait,
+                    )
+                except RateLimitBudgetTimeoutError as wait_exc:
+                    if continuation < cfg.INGEST_MAX_CONTINUATIONS:
+                        get_queue_backend().enqueue_ingest(
+                            {
+                                "document_id": document_id,
+                                "bucket": cfg.S3_BUCKET,
+                                "key": doc.storage_key,
+                                "continuation": continuation + 1,
+                            },
+                            delay_seconds=cfg.INGEST_CONTINUATION_DELAY_SECONDS,
+                        )
+                        doc.status = "processing"
+                        doc.stage = "Waiting for the embedding service, resuming automatically"
+                        doc.error = None
+                        await db.commit()
+                        await _update_job_safe(
+                            status="PROCESSING",
+                            stage=doc.stage,
+                            progress_percent=doc.progress_percent,
+                            chunks_done=progress_state["done"],
+                            chunks_total=progress_state["total"],
+                        )
+                        logger.info(
+                            "ingest_continuation_scheduled",
+                            document_id=document_id,
+                            continuation=continuation + 1,
+                            done=progress_state["done"],
+                            total=total_chunks,
+                            delay_s=cfg.INGEST_CONTINUATION_DELAY_SECONDS,
+                            reason=str(wait_exc)[:200],
+                        )
+                        return "continued"
+                    raise RuntimeError(
+                        "Automatic continuation limit reached while waiting on rate limits"
+                    ) from wait_exc
 
                 if (
                     doc.filename.lower().endswith(".pdf")
@@ -373,10 +461,13 @@ async def ingest_document(document_id: str, *, force: bool = False) -> None:
                 chunks=len(chunks),
                 duration_s=round(elapsed, 2),
             )
+            return "indexed"
         except Exception as exc:
+            from app.services.retrieval.embed_limiter import sanitize_provider_error
+
             doc.status = "failed"
             doc.stage = "failed"
-            doc.error = str(exc)[:2000]
+            doc.error = sanitize_provider_error(exc)
             await db.commit()
             logger.exception("document_ingestion_failed", document_id=document_id, error=str(exc))
             raise

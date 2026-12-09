@@ -122,9 +122,15 @@ class OpenAIProvider(LLMProvider):
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         import asyncio
+        import random
+
+        from app.services.retrieval.embed_limiter import (
+            extract_retry_delay_seconds,
+            is_rate_limit_error,
+        )
 
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(4):
             try:
                 async with httpx.AsyncClient(timeout=90.0) as client:
                     res = await client.post(
@@ -139,15 +145,34 @@ class OpenAIProvider(LLMProvider):
                             "temperature": 0.1,
                         },
                     )
-                    if res.status_code in {429, 500, 502, 503, 504} and attempt < 2:
-                        await asyncio.sleep(0.5 * (2**attempt))
+                    if res.status_code in {429, 500, 502, 503, 504} and attempt < 3:
+                        hint = None
+                        if res.status_code == 429:
+                            ra = res.headers.get("retry-after") or res.headers.get("Retry-After")
+                            if ra:
+                                try:
+                                    hint = float(ra)
+                                except ValueError:
+                                    hint = None
+                            if hint is None:
+                                try:
+                                    hint = extract_retry_delay_seconds(RuntimeError(res.text))
+                                except Exception:
+                                    hint = None
+                        base = hint if hint is not None else 0.5 * (2**attempt)
+                        wait_s = base + random.uniform(0.1, 0.75)
+                        await asyncio.sleep(min(60.0, wait_s))
                         continue
                     res.raise_for_status()
                     return str(res.json()["choices"][0]["message"]["content"])
             except Exception as exc:
                 last_exc = exc
-                if attempt < 2 and _is_transient_error(exc):
-                    await asyncio.sleep(0.5 * (2**attempt))
+                if attempt < 3 and _is_transient_error(exc):
+                    hint = extract_retry_delay_seconds(exc) if is_rate_limit_error(exc) else None
+                    wait_s = (hint if hint is not None else 0.5 * (2**attempt)) + random.uniform(
+                        0.1, 0.75
+                    )
+                    await asyncio.sleep(min(60.0, wait_s))
                     continue
                 break
         raise RuntimeError(
@@ -199,9 +224,15 @@ class GeminiProvider(LLMProvider):
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         import asyncio
+        import random
 
         from google import genai
         from google.genai import types
+
+        from app.services.retrieval.embed_limiter import (
+            extract_retry_delay_seconds,
+            is_rate_limit_error,
+        )
 
         def _call() -> str:
             client = genai.Client(api_key=self.api_key)
@@ -216,17 +247,21 @@ class GeminiProvider(LLMProvider):
             return str(resp.text or "")
 
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(4):
             try:
-                return await asyncio.wait_for(asyncio.to_thread(_call), timeout=30.0)
+                return await asyncio.wait_for(asyncio.to_thread(_call), timeout=45.0)
             except Exception as exc:
                 last_exc = exc
-                if attempt < 2 and _is_transient_error(exc):
-                    await asyncio.sleep(0.5 * (2**attempt))
+                if attempt < 3 and _is_transient_error(exc):
+                    hint = extract_retry_delay_seconds(exc) if is_rate_limit_error(exc) else None
+                    wait_s = (hint if hint is not None else 0.5 * (2**attempt)) + random.uniform(
+                        0.1, 0.75
+                    )
+                    await asyncio.sleep(min(60.0, wait_s))
                     continue
                 break
         raise RuntimeError(
-            f"Gemini generation failed for model '{self.model_name}' after 3 attempts: {last_exc}"
+            f"Gemini generation failed for model '{self.model_name}' after 4 attempts: {last_exc}"
         ) from last_exc
 
     async def stream_generate(

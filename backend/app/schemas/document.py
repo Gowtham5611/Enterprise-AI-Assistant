@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 VisibilityType = Literal["private", "department", "company", "custom_roles"]
 
@@ -41,6 +41,15 @@ class DocumentOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     access_entries: list[DocumentAccessOut] = Field(default_factory=list)
+
+    @field_validator("error", mode="before")
+    @classmethod
+    def _sanitize_error_for_api(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        from app.services.retrieval.embed_limiter import sanitize_provider_error
+
+        return sanitize_provider_error(str(value))
 
     model_config = {"from_attributes": True}
 
