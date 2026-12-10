@@ -22,6 +22,13 @@ Enterprise AI Knowledge & Research Assistant enables teams to **upload internal 
 
 ![Enterprise AI Serverless Architecture](docs/architecture.png)
 
+Four color-coded flows make the system easy to trace end to end:
+
+1. **Edge UI & Static Hosting (Blue)**: Users access the Next.js 14 static SPA over a single Amazon CloudFront HTTPS endpoint (`*.cloudfront.net` or optional `CUSTOM_DOMAIN` + ACM TLS 1.2). CloudFront attaches security headers, handles client-side SPA routes, and fetches static files from private S3 `site/` via Origin Access Control (OAC).
+2. **Pre-signed Upload & Resumable Ingestion (Amber / Pink)**: Uploads go directly from the browser to S3 `uploads/` via short-lived pre-signed `PUT` URLs. S3 object events invoke `ingest_trigger` (128 MB) to validate type/size and enqueue a job in SQS. `ingest_worker` (1024 MB, 300s) parses the file, strips repeated headers, coordinates batches under a shared DynamoDB `EmbeddingRateLimiter` (`24k` tokens/min with a `3k` chat query reserve), upserts `uuid5` points incrementally to Qdrant, and re-enqueues a `60s` SQS continuation message if remaining Lambda runtime drops below the safety margin.
+3. **Permission-Filtered RAG Chat (Purple)**: CloudFront proxies `/api/*` directly to the FastAPI + Mangum `API` Lambda Function URL (`60s` timeout). Requests authenticate via JWT (admin-provisioned in AWS mode), enforce DynamoDB fixed-window rate limits, run dense + sparse BM25 retrieval in Qdrant with owner/role RBAC payload filters, and stream cited answers over SSE from Gemini or Groq.
+4. **Async Multi-Agent Reports & Observability (Teal / Slate)**: Long-running `/agents/run` and `/research/*` tasks enqueue messages to the SQS `report` queue and return a job ID immediately for UI polling. `report_worker` (1024 MB, 900s) executes the LangGraph supervisor graph (`research`, `analysis`, `data`, `report`), exports PDF/DOCX artifacts to S3 `reports/`, and updates DynamoDB job state while CloudWatch alarms and SSM SecureString parameters govern runtime operations.
+
 The architecture separates low-latency API/chat serving from event-driven ingestion and long-running research execution using toggleable infrastructure adapters (`STORAGE_BACKEND`, `QUEUE_BACKEND`, `CACHE_BACKEND`, `SECRETS_BACKEND`, `LLM_BACKEND`):
 
 | Layer | Local / Docker (`DEPLOY_MODE=local`) | AWS Serverless (`DEPLOY_MODE=aws`) | Responsibilities |
