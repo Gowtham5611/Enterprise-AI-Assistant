@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -64,6 +65,7 @@ const NAV_ITEMS: NavItem[] = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { user, refreshToken, logout } = useAuthStore();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(false);
@@ -92,10 +94,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       // ignore logout API failure
     } finally {
       logout();
+      queryClient.clear();
       toast.success("Signed out");
       router.push("/login");
     }
-  }, [logout, refreshToken, router]);
+  }, [logout, queryClient, refreshToken, router]);
 
   const currentTitle =
     NAV_ITEMS.find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))

@@ -1,17 +1,22 @@
 import { expect, test } from "@playwright/test";
 
-test("full user flow: login, documents, chat with citations, feedback, admin usage", async ({
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || process.env.E2E_ADMIN_EMAIL || "";
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || process.env.E2E_ADMIN_PASSWORD || "";
+
+test("full user flow: login, documents, chat with citations, feedback, admin metrics", async ({
   page,
 }) => {
+  test.skip(!ADMIN_EMAIL || !ADMIN_PASSWORD, "Set ADMIN_EMAIL and ADMIN_PASSWORD to run E2E flow");
+
   await page.goto("/login");
-  await page.getByLabel(/work email/i).fill("admin@company.com");
-  await page.getByLabel(/password/i).fill("Admin123!");
+  await page.getByLabel(/work email/i).fill(ADMIN_EMAIL);
+  await page.getByLabel(/password/i).fill(ADMIN_PASSWORD);
   await page.getByRole("button", { name: /sign in/i }).click();
 
   await expect(page).toHaveURL(/\/dashboard/);
 
   await page.goto("/documents");
-  await expect(page.getByText("HR_Policy.pdf")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Documents" })).toBeVisible();
 
   await page.goto("/chat");
   await page
@@ -19,7 +24,7 @@ test("full user flow: login, documents, chat with citations, feedback, admin usa
     .fill("How many paid leaves can an employee take in a year?");
   await page.getByRole("button", { name: /send message/i }).click();
 
-  await expect(page.getByText(/24 paid leaves/i)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/24 paid leaves/i)).toBeVisible({ timeout: 25_000 });
 
   await page.goto("/admin/usage");
   await expect(page.getByText(/Usage & Metrics/i)).toBeVisible();

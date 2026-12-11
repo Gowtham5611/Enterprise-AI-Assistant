@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { LogOut, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -19,6 +20,7 @@ const IDLE_MINUTES = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES || "30"
 
 export default function SettingsPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { user, setUser, refreshToken, logout } = useAuthStore();
   const { mode, setMode } = useThemeStore();
   const [name, setName] = React.useState(user?.name ?? "");
@@ -57,6 +59,7 @@ export default function SettingsPage() {
       // ignore logout error
     } finally {
       logout();
+      queryClient.clear();
       toast.success("Signed out");
       router.push("/login");
     }

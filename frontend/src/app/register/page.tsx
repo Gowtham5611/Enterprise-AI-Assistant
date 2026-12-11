@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { ApiClientError, authApi } from "@/lib/api";
@@ -17,6 +18,7 @@ const SUPPORT_EMAIL =
 
 export default function RegisterPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const setAuth = useAuthStore((s) => s.setAuth);
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
@@ -48,6 +50,7 @@ export default function RegisterPage() {
     setLoading(true);
     try {
       const res = await authApi.register({ name, email, department, password });
+      queryClient.clear();
       setAuth(res.user, res.tokens);
       toast.success("Account created successfully");
       router.push("/dashboard");

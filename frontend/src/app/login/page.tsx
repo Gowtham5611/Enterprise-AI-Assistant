@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Eye, EyeOff, Lock, Mail } from "lucide-react";
 import { toast } from "sonner";
 import { ApiClientError, authApi } from "@/lib/api";
@@ -17,6 +18,7 @@ const SUPPORT_EMAIL =
 
 export default function LoginPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const setAuth = useAuthStore((s) => s.setAuth);
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -53,6 +55,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const res = await authApi.login(email, password);
+      queryClient.clear();
       setAuth(res.user, res.tokens);
       toast.success(`Welcome back, ${res.user.name}`);
       const params =
