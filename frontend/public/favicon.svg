@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="eaBrand" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#eaBrand)"/>
+  <path d="M21 22.5C21 20.567 22.567 19 24.5 19H35.5C37.433 19 39 20.567 39 22.5V26H25.5C23.015 26 21 28.015 21 30.5V22.5Z" fill="#ffffff" fill-opacity="0.95"/>
+  <rect x="21" y="29" width="22" height="6" rx="3" fill="#ffffff"/>
+  <path d="M21 38C21 38 21 41.5 24.5 41.5H39.5C41.433 41.5 43 39.933 43 38V37.5H24.5C22.567 37.5 21 38 21 38Z" fill="#93c5fd"/>
+  <circle cx="43.5" cy="21.5" r="4" fill="#38bdf8"/>
+</svg>

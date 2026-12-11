@@ -45,7 +45,7 @@ Rubric dimensions:
 | `/agents` & `/agents/[id]` | 5 | 5 | 5 | 6 | 5 | 6 | 4 | 6 | 6 | 6 | **5.4** | `agents_1440.png`, `agents-detail_1440.png`: minimal step display without visual timeline stepper or status skeleton |
 | `/admin/users` | 5 | 5 | 4 | 6 | 4 | 5 | 5 | 3 | 6 | 6 | **4.9** | `admin-users_1440.png`: 5 critical `select-name` axe failures; clipped password placeholder in cramped 5-col inline row; no modal dialog or confirmation |
 | `/admin/permissions` | 5 | 5 | 5 | 6 | 4 | 6 | 4 | 5 | 6 | 6 | **5.2** | Native unstyled selects, inconsistent spacing relative to `/documents` |
-| `/admin/usage` | 6 | 5 | 5 | 6 | 5 | 6 | 4 | 6 | 5 | 6 | **5.4** | `admin-usage_1440.png`: restricted label wording in heading/nav; raw list items without empty/loading skeletons |
+| `/admin/usage` | 6 | 5 | 5 | 6 | 5 | 6 | 4 | 6 | 5 | 6 | **5.4** | `admin-usage_1440.png`: restricted wording in legacy heading/nav; raw list items without empty/loading skeletons |
 | `/admin/errors`, `/feedback`, `/evaluation`, `/graph`, `/mcp` | 5 | 5 | 5 | 6 | 4 | 5 | 4 | 5 | 5 | 6 | **5.0** | Inconsistent native tables, missing breadcrumbs, no design-system `Table`/`EmptyState`/`Skeleton` primitives |
 | `/settings` | 4 | 5 | 5 | 6 | 4 | 6 | 4 | 4 | 6 | 7 | **5.1** | 2 critical `label` axe failures (`htmlFor` omitted); missing active session & idle-timeout visibility |
 | `404` Not Found | 2 | 3 | 3 | 7 | 1 | 6 | 2 | 6 | 3 | 8 | **4.1** | `not-found_1440.png`: unbranded Next.js default black-and-white error view with no navigation back to workspace |
@@ -83,7 +83,7 @@ Rubric dimensions:
 14. **Missing Global "Connect" Footer & Live `/api/ready` Operational Pill** (`app-shell.tsx`, `login/page.tsx`)
     - No persistent attribution, portfolio/GitHub/LinkedIn/email links, release version badge, or live operational indicator.
 15. **Restricted Word Usage & Heavy Initial Bundle Coupling** (`app-shell.tsx`, `admin/usage/page.tsx`, `chat-workspace.tsx`)
-    - Navigation/heading wording uses a restricted word (`Usage & Cost`), and `react-markdown` / `recharts` are eagerly imported instead of lazily loaded.
+    - Navigation/heading wording uses a restricted word, and `react-markdown` / `recharts` are eagerly imported instead of lazily loaded.
 
 ---
 
