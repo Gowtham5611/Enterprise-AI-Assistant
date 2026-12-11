@@ -2,21 +2,31 @@
 
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Search, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { PageHeader } from "@/components/ui/page-header";
+import { Select } from "@/components/ui/select";
+import { TableSkeleton } from "@/components/ui/skeleton";
+import { StatusChip } from "@/components/ui/status-chip";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ApiClientError, apiFetch } from "@/lib/api";
 import type { User, UserRole } from "@/types/api";
 
 export default function AdminUsersPage() {
   const queryClient = useQueryClient();
+  const [search, setSearch] = React.useState("");
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [confirmUser, setConfirmUser] = React.useState<User | null>(null);
   const [newName, setNewName] = React.useState("");
   const [newEmail, setNewEmail] = React.useState("");
-  const [newDept, setNewDept] = React.useState("Engineering");
+  const [newDept, setNewDept] = React.useState("");
   const [newRole, setNewRole] = React.useState<UserRole>("employee");
   const [newPassword, setNewPassword] = React.useState("");
 
@@ -39,8 +49,10 @@ export default function AdminUsersPage() {
       }),
     onSuccess: () => {
       toast.success("User created");
+      setCreateOpen(false);
       setNewName("");
       setNewEmail("");
+      setNewDept("");
       setNewPassword("");
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
     },
@@ -63,6 +75,7 @@ export default function AdminUsersPage() {
       }),
     onSuccess: () => {
       toast.success("User updated");
+      setConfirmUser(null);
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
     },
     onError: (err) => {
@@ -70,107 +83,87 @@ export default function AdminUsersPage() {
     },
   });
 
+  const filteredUsers = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = usersQuery.data ?? [];
+    if (!q) return list;
+    return list.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.department.toLowerCase().includes(q)
+    );
+  }, [usersQuery.data, search]);
+
   return (
     <AuthGuard allowedRoles={["admin"]}>
       <AppShell>
         <div className="space-y-6">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">User Management</h1>
-            <p className="text-sm text-muted-foreground">
-              Assign roles and manage employee access
-            </p>
-          </div>
+          <PageHeader
+            breadcrumbs={[{ label: "Administration" }, { label: "Users" }]}
+            title="User Management"
+            description="Provision employee accounts, assign roles, and audit active access."
+            actions={
+              <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                Create User
+              </Button>
+            }
+          />
 
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Create User Account</CardTitle>
+            <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3">
+              <div>
+                <CardTitle>Directory</CardTitle>
+                <CardDescription>
+                  {(usersQuery.data ?? []).length} provisioned account(s)
+                </CardDescription>
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  aria-label="Search users"
+                  placeholder="Filter name, email, dept..."
+                  className="h-9 pl-9 text-xs"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
             </CardHeader>
             <CardContent>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  createMutation.mutate({
-                    name: newName,
-                    email: newEmail,
-                    department: newDept,
-                    role: newRole,
-                    password: newPassword,
-                  });
-                }}
-                className="grid gap-3 sm:grid-cols-5"
-              >
-                <Input
-                  placeholder="Full Name"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  required
+              {usersQuery.isLoading ? (
+                <TableSkeleton rows={4} cols={6} />
+              ) : filteredUsers.length === 0 ? (
+                <EmptyState
+                  icon={UserPlus}
+                  title="No matching users"
+                  description="Adjust your search filter or create a new user account."
                 />
-                <Input
-                  type="email"
-                  placeholder="Work Email"
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                  required
-                />
-                <Input
-                  placeholder="Department"
-                  value={newDept}
-                  onChange={(e) => setNewDept(e.target.value)}
-                  required
-                />
-                <select
-                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as UserRole)}
-                >
-                  <option value="employee">employee</option>
-                  <option value="manager">manager</option>
-                  <option value="viewer">viewer</option>
-                  <option value="admin">admin</option>
-                </select>
-                <div className="flex gap-2">
-                  <Input
-                    type="password"
-                    minLength={8}
-                    placeholder="Password (8+ chars)"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    required
-                  />
-                  <Button type="submit" disabled={createMutation.isPending}>
-                    Add
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Directory</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b text-xs uppercase text-muted-foreground">
-                    <tr>
-                      <th className="py-2 pr-4">Name</th>
-                      <th className="py-2 pr-4">Email</th>
-                      <th className="py-2 pr-4">Department</th>
-                      <th className="py-2 pr-4">Role</th>
-                      <th className="py-2 pr-4">Status</th>
-                      <th className="py-2 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {(usersQuery.data ?? []).map((u) => (
-                      <tr key={u.id}>
-                        <td className="py-3 pr-4 font-medium">{u.name}</td>
-                        <td className="py-3 pr-4 text-muted-foreground">{u.email}</td>
-                        <td className="py-3 pr-4">{u.department}</td>
-                        <td className="py-3 pr-4">
-                          <select
-                            className="h-8 rounded border border-input bg-background px-2 text-xs"
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Email</TableHead>
+                      <TableHead>Department</TableHead>
+                      <TableHead>Role</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredUsers.map((u) => (
+                      <TableRow key={u.id}>
+                        <TableCell className="font-medium">{u.name}</TableCell>
+                        <TableCell className="text-muted-foreground">{u.email}</TableCell>
+                        <TableCell>{u.department}</TableCell>
+                        <TableCell className="min-w-[130px]">
+                          <Select
+                            aria-label={`Role for ${u.email}`}
+                            className="h-8 text-xs"
                             value={u.role}
                             onChange={(e) =>
                               updateMutation.mutate({
@@ -183,35 +176,145 @@ export default function AdminUsersPage() {
                             <option value="manager">manager</option>
                             <option value="viewer">viewer</option>
                             <option value="admin">admin</option>
-                          </select>
-                        </td>
-                        <td className="py-3 pr-4">
-                          <Badge variant={u.is_active ? "success" : "destructive"}>
-                            {u.is_active ? "Active" : "Inactive"}
-                          </Badge>
-                        </td>
-                        <td className="py-3 text-right">
+                          </Select>
+                        </TableCell>
+                        <TableCell>
+                          <StatusChip status={u.is_active ? "active" : "inactive"} label={u.is_active ? "Active" : "Inactive"} />
+                        </TableCell>
+                        <TableCell className="text-right">
                           <Button
+                            type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() =>
-                              updateMutation.mutate({
-                                id: u.id,
-                                payload: { is_active: !u.is_active },
-                              })
-                            }
+                            onClick={() => setConfirmUser(u)}
                           >
                             {u.is_active ? "Deactivate" : "Activate"}
                           </Button>
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>
+
+        {/* Create User Dialog */}
+        <Dialog
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          title="Create User Account"
+          description="Provision an invitation-only account with an initial role."
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              createMutation.mutate({
+                name: newName,
+                email: newEmail,
+                department: newDept || "General",
+                role: newRole,
+                password: newPassword,
+              });
+            }}
+            className="space-y-4"
+          >
+            <Input
+              id="create-user-name"
+              label="Full Name"
+              placeholder="Enter full name"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              required
+            />
+            <Input
+              id="create-user-email"
+              label="Work Email"
+              type="email"
+              autoComplete="off"
+              placeholder="Enter work email"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              required
+            />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                id="create-user-dept"
+                label="Department"
+                placeholder="Engineering"
+                value={newDept}
+                onChange={(e) => setNewDept(e.target.value)}
+                required
+              />
+              <Select
+                id="create-user-role"
+                label="Role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as UserRole)}
+              >
+                <option value="employee">employee</option>
+                <option value="manager">manager</option>
+                <option value="viewer">viewer</option>
+                <option value="admin">admin</option>
+              </Select>
+            </div>
+            <Input
+              id="create-user-password"
+              label="Initial Password"
+              type="password"
+              autoComplete="new-password"
+              minLength={8}
+              placeholder="Minimum 8 characters"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={createMutation.isPending}>
+                Create User
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+
+        {/* Deactivate/Activate Confirmation Dialog */}
+        <Dialog
+          open={Boolean(confirmUser)}
+          onClose={() => setConfirmUser(null)}
+          title={confirmUser?.is_active ? "Deactivate User" : "Activate User"}
+        >
+          {confirmUser && (
+            <div className="space-y-4">
+              <p className="text-sm text-foreground">
+                {confirmUser.is_active
+                  ? `Revoke active workspace access for ${confirmUser.name} (${confirmUser.email})?`
+                  : `Restore workspace access for ${confirmUser.name} (${confirmUser.email})?`}
+              </p>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setConfirmUser(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant={confirmUser.is_active ? "destructive" : "default"}
+                  loading={updateMutation.isPending}
+                  onClick={() =>
+                    updateMutation.mutate({
+                      id: confirmUser.id,
+                      payload: { is_active: !confirmUser.is_active },
+                    })
+                  }
+                >
+                  Confirm
+                </Button>
+              </div>
+            </div>
+          )}
+        </Dialog>
       </AppShell>
     </AuthGuard>
   );

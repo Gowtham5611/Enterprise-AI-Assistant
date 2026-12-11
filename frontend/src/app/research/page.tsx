@@ -2,19 +2,32 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Download, FlaskConical, Play } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import {
+  CheckCircle2,
+  Clock,
+  Download,
+  FileText,
+  FlaskConical,
+  Play,
+  Search,
+} from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
+import type { DocumentItem } from "@/components/documents/documents-table";
+import { MarkdownContent } from "@/components/markdown-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { PageHeader } from "@/components/ui/page-header";
+import { Select } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { StatusChip } from "@/components/ui/status-chip";
+import { Textarea } from "@/components/ui/textarea";
 import { API_BASE_URL, apiFetch, jobsApi } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
-import type { DocumentItem } from "@/components/documents/documents-table";
 
 interface StepLog {
   agent: string;
@@ -35,6 +48,7 @@ interface ReportResult {
 export default function ResearchPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  const [docSearch, setDocSearch] = React.useState("");
   const [action, setAction] = React.useState<"report" | "compare" | "summarize">("report");
   const [topic, setTopic] = React.useState("Analyze the annual report and summarize revenue growth");
   const [running, setRunning] = React.useState(false);
@@ -47,6 +61,12 @@ export default function ResearchPage() {
     queryFn: () =>
       apiFetch<{ items: DocumentItem[] }>("/documents?status=indexed&page_size=50"),
   });
+
+  const filteredDocs = React.useMemo(() => {
+    const q = docSearch.trim().toLowerCase();
+    const list = docsQuery.data?.items ?? [];
+    return q ? list.filter((d) => d.filename.toLowerCase().includes(q)) : list;
+  }, [docsQuery.data, docSearch]);
 
   const toggleDoc = (id: string) => {
     setSelectedIds((prev) =>
@@ -178,146 +198,206 @@ export default function ResearchPage() {
     <AuthGuard>
       <AppShell>
         <div className="space-y-6">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Research Assistant</h1>
-            <p className="text-sm text-muted-foreground">
-              Select documents, run multi-agent analysis, and export DOCX or PDF reports
-            </p>
-          </div>
+          <PageHeader
+            breadcrumbs={[{ label: "Workspace", href: "/dashboard" }, { label: "Research" }]}
+            title="Research Assistant"
+            description="Compare documents, compute verified metrics, and generate exportable executive reports."
+          />
 
           <div className="grid gap-6 lg:grid-cols-3">
             {/* Configuration */}
-            <Card className="lg:col-span-1">
+            <Card className="lg:col-span-1 h-fit">
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <FlaskConical className="h-4 w-4 text-primary" />
+                <CardTitle className="flex items-center gap-2">
+                  <FlaskConical className="h-4 w-4 text-primary" aria-hidden="true" />
                   Task Setup
                 </CardTitle>
-                <CardDescription>Pick documents and research action</CardDescription>
+                <CardDescription>Select documents and synthesis workflow</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div>
-                  <label className="text-xs font-medium">Action</label>
-                  <select
-                    className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={action}
-                    onChange={(e) =>
-                      setAction(e.target.value as "report" | "compare" | "summarize")
-                    }
-                  >
-                    <option value="report">Generate Report</option>
-                    <option value="compare">Compare Documents</option>
-                    <option value="summarize">Summarize &amp; Key Info</option>
-                  </select>
-                </div>
+                <Select
+                  id="research-action"
+                  label="Research Action"
+                  value={action}
+                  onChange={(e) =>
+                    setAction(e.target.value as "report" | "compare" | "summarize")
+                  }
+                >
+                  <option value="report">Generate Report</option>
+                  <option value="compare">Compare Documents</option>
+                  <option value="summarize">Summarize &amp; Key Info</option>
+                </Select>
 
-                <div>
-                  <label className="text-xs font-medium">Research Prompt</label>
-                  <Input
-                    className="mt-1"
-                    value={topic}
-                    onChange={(e) => setTopic(e.target.value)}
-                  />
-                </div>
+                <Textarea
+                  id="research-prompt"
+                  label="Research Prompt"
+                  rows={3}
+                  value={topic}
+                  onChange={(e) => setTopic(e.target.value)}
+                  placeholder="Describe the analysis or comparison you need..."
+                />
 
-                <div>
-                  <label className="text-xs font-medium">
-                    Documents ({selectedIds.length} selected, empty = all accessible)
-                  </label>
-                  <div className="mt-1 max-h-48 space-y-1.5 overflow-y-auto rounded-md border p-2">
-                    {(docsQuery.data?.items ?? []).map((doc) => (
-                      <label
-                        key={doc.id}
-                        className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-accent"
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-foreground">
+                      Documents ({selectedIds.length} selected)
+                    </span>
+                    {selectedIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIds([])}
+                        className="text-xs font-medium text-primary hover:underline"
                       >
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.includes(doc.id)}
-                          onChange={() => toggleDoc(doc.id)}
-                        />
-                        <span className="truncate">{doc.filename}</span>
-                      </label>
-                    ))}
+                        Clear
+                      </button>
+                    )}
                   </div>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      aria-label="Filter documents for research"
+                      placeholder="Filter indexed files..."
+                      className="h-8 pl-8 text-xs"
+                      value={docSearch}
+                      onChange={(e) => setDocSearch(e.target.value)}
+                    />
+                  </div>
+                  <div className="max-h-52 space-y-1 overflow-y-auto rounded-lg border border-border bg-surface-subtle/40 p-2">
+                    {docsQuery.isLoading ? (
+                      <Skeleton className="h-24 w-full" />
+                    ) : filteredDocs.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-muted-foreground">
+                        No indexed documents found.
+                      </p>
+                    ) : (
+                      filteredDocs.map((doc) => (
+                        <label
+                          key={doc.id}
+                          className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(doc.id)}
+                            onChange={() => toggleDoc(doc.id)}
+                            className="h-3.5 w-3.5 rounded border-input accent-primary"
+                          />
+                          <span className="truncate flex-1">{doc.filename}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Leave empty to search across all documents you can access.
+                  </p>
                 </div>
 
                 <Button
-                  className="w-full gap-2"
+                  type="button"
+                  className="w-full"
+                  loading={running}
                   onClick={runResearch}
                   disabled={running || !topic.trim()}
                 >
-                  <Play className="h-4 w-4" />
+                  {!running && <Play className="h-4 w-4" aria-hidden="true" />}
                   {running ? "Running Multi-Agent Graph..." : "Run Research"}
                 </Button>
               </CardContent>
             </Card>
 
-            {/* Timeline & Report */}
-            <div className="space-y-6 lg:col-span-2">
+            {/* Stepper Timeline & Report Output */}
+            <div className="space-y-6 lg:col-span-2 min-w-0">
               <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">Agent Execution Timeline</CardTitle>
+                <CardHeader className="flex flex-row items-center justify-between gap-2">
+                  <div>
+                    <CardTitle>Agent Execution Timeline</CardTitle>
+                    <CardDescription>
+                      Live supervisor orchestration across specialized agents
+                    </CardDescription>
+                  </div>
+                  {running && <StatusChip status="running" label="Executing" />}
                 </CardHeader>
                 <CardContent>
                   {steps.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      {running
-                        ? "Supervisor initializing agents..."
-                        : "Start a research task to view live agent steps."}
-                    </p>
+                    <EmptyState
+                      icon={FlaskConical}
+                      title={
+                        running
+                          ? "Supervisor initializing agents..."
+                          : "Ready for multi-agent research"
+                      }
+                      description="Configure a prompt and click Run Research to watch each agent step execute."
+                    />
                   ) : (
-                    <div className="space-y-2">
+                    <ol className="relative space-y-3 border-l-2 border-border pl-5 ml-2">
                       {steps.map((s, idx) => (
-                        <div
+                        <li
                           key={`${s.agent}-${idx}`}
-                          className="flex items-start justify-between rounded-md border p-3 text-xs"
+                          className="relative rounded-xl border border-border/80 bg-surface-subtle/40 p-3.5 text-xs"
                         >
-                          <div className="flex items-start gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-[29px] top-3.5 flex h-5 w-5 items-center justify-center rounded-full bg-card ring-2 ring-border"
+                          >
                             {s.status === "completed" ? (
-                              <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-500" />
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                             ) : (
-                              <Clock className="mt-0.5 h-4 w-4 text-amber-500" />
+                              <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 animate-pulse" />
                             )}
-                            <div>
-                              <p className="font-semibold capitalize">{s.agent}</p>
-                              {s.output_summary && (
-                                <p className="text-muted-foreground">{s.output_summary}</p>
-                              )}
-                            </div>
+                          </span>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-semibold capitalize text-foreground">{s.agent}</p>
+                            <Badge variant="outline" className="font-mono text-[11px]">
+                              {s.duration_ms ?? 0} ms
+                            </Badge>
                           </div>
-                          <Badge variant="outline">{s.duration_ms ?? 0} ms</Badge>
-                        </div>
+                          {s.output_summary && (
+                            <p className="mt-1.5 text-muted-foreground leading-relaxed">
+                              {s.output_summary}
+                            </p>
+                          )}
+                        </li>
                       ))}
-                    </div>
+                    </ol>
                   )}
                 </CardContent>
               </Card>
 
               {result && (
                 <Card>
-                  <CardHeader className="flex flex-row items-center justify-between">
-                    <CardTitle className="text-base">
-                      {result.title || "Final Report"}
-                    </CardTitle>
+                  <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3">
+                    <div>
+                      <CardTitle>{result.title || "Final Report"}</CardTitle>
+                      {action === "compare" && (
+                        <CardDescription>
+                          Structured side-by-side document comparison
+                        </CardDescription>
+                      )}
+                    </div>
                     {runId && (
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <Button
+                          type="button"
                           size="sm"
                           variant="outline"
                           onClick={() => downloadReport("docx")}
                         >
-                          <Download className="mr-1.5 h-3.5 w-3.5" />
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
                           DOCX
                         </Button>
                         <Button
+                          type="button"
                           size="sm"
                           variant="outline"
                           onClick={() => downloadReport("pdf")}
                         >
-                          <Download className="mr-1.5 h-3.5 w-3.5" />
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
                           PDF
                         </Button>
                         <Button
+                          type="button"
                           size="sm"
                           variant="outline"
                           onClick={() => {
@@ -332,37 +412,24 @@ export default function ResearchPage() {
                             URL.revokeObjectURL(url);
                           }}
                         >
-                          <Download className="mr-1.5 h-3.5 w-3.5" />
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
                           Markdown
                         </Button>
                       </div>
                     )}
                   </CardHeader>
-                  <CardContent>
-                    <div className="prose prose-sm dark:prose-invert max-w-none">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          table: ({ children }) => (
-                            <div className="my-2 overflow-x-auto">
-                              <table className="w-full border-collapse border border-border text-xs">
-                                {children}
-                              </table>
-                            </div>
-                          ),
-                          th: ({ children }) => (
-                            <th className="border border-border bg-muted/60 px-2.5 py-1.5 text-left font-semibold">
-                              {children}
-                            </th>
-                          ),
-                          td: ({ children }) => (
-                            <td className="border border-border px-2.5 py-1.5">{children}</td>
-                          ),
-                        }}
-                      >
-                        {result.markdown || ""}
-                      </ReactMarkdown>
-                    </div>
+                  <CardContent className="space-y-4">
+                    <MarkdownContent content={result.markdown || ""} />
+                    {result.citations && result.citations.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 border-t border-border pt-3">
+                        {result.citations.map((c, idx) => (
+                          <Badge key={`${c.filename}-${c.page}-${idx}`} variant="outline">
+                            <FileText className="h-3 w-3 text-primary" aria-hidden="true" />
+                            {c.filename}, p.{c.page}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               )}

@@ -5,9 +5,13 @@ import { Play, Server } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
+import { TableSkeleton } from "@/components/ui/skeleton";
+import { StatusChip } from "@/components/ui/status-chip";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { apiFetch } from "@/lib/api";
 
 interface McpServerItem {
@@ -52,37 +56,40 @@ export default function AdminMcpPage() {
     <AuthGuard allowedRoles={["admin"]}>
       <AppShell>
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">MCP Servers</h1>
-              <p className="text-sm text-muted-foreground">
-                Configured Model Context Protocol servers and tool invocation audit logs
-              </p>
-            </div>
-            <Button
-              size="sm"
-              onClick={() => testTool.mutate()}
-              disabled={testTool.isPending}
-            >
-              <Play className="mr-1.5 h-3.5 w-3.5" />
-              Test Internal MCP Tool
-            </Button>
-          </div>
+          <PageHeader
+            breadcrumbs={[{ label: "Administration" }, { label: "MCP Servers" }]}
+            title="MCP Servers"
+            description="Configured Model Context Protocol servers and tool invocation audit logs."
+            actions={
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => testTool.mutate()}
+                loading={testTool.isPending}
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                Test Internal MCP Tool
+              </Button>
+            }
+          />
 
           <div className="grid gap-4 sm:grid-cols-3">
             {(serversQuery.data ?? []).map((s) => (
               <Card key={s.name}>
-                <CardHeader className="flex flex-row items-center justify-between pb-2">
+                <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
                   <CardTitle className="flex items-center gap-2 text-sm">
-                    <Server className="h-4 w-4 text-primary" />
+                    <Server className="h-4 w-4 text-primary" aria-hidden="true" />
                     {s.name}
                   </CardTitle>
-                  <Badge variant={s.enabled ? "success" : "secondary"}>
-                    {s.enabled ? "Enabled" : "Disabled"}
-                  </Badge>
+                  <StatusChip
+                    status={s.enabled ? "active" : "inactive"}
+                    label={s.enabled ? "Enabled" : "Disabled"}
+                  />
                 </CardHeader>
                 <CardContent className="text-xs text-muted-foreground space-y-1">
-                  <p>Transport: {s.transport}</p>
+                  <p>
+                    Transport: <span className="font-mono text-foreground">{s.transport}</span>
+                  </p>
                   <p>{s.description}</p>
                 </CardContent>
               </Card>
@@ -91,37 +98,45 @@ export default function AdminMcpPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Tool Call Logs</CardTitle>
+              <CardTitle>Tool Call Logs</CardTitle>
             </CardHeader>
-            <CardContent className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b uppercase text-muted-foreground">
-                  <tr>
-                    <th className="py-2 pr-4">Server</th>
-                    <th className="py-2 pr-4">Tool</th>
-                    <th className="py-2 pr-4">Status</th>
-                    <th className="py-2 pr-4">Latency</th>
-                    <th className="py-2">Timestamp</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {(logsQuery.data ?? []).map((l) => (
-                    <tr key={l.id}>
-                      <td className="py-2.5 pr-4 font-medium">{l.server_name}</td>
-                      <td className="py-2.5 pr-4">{l.tool_name}</td>
-                      <td className="py-2.5 pr-4">
-                        <Badge variant={l.status === "success" ? "success" : "destructive"}>
-                          {l.status}
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 pr-4">{l.latency_ms} ms</td>
-                      <td className="py-2.5 text-muted-foreground">
-                        {new Date(l.created_at).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <CardContent>
+              {logsQuery.isLoading ? (
+                <TableSkeleton rows={4} cols={5} />
+              ) : (logsQuery.data ?? []).length === 0 ? (
+                <EmptyState
+                  icon={Server}
+                  title="No MCP calls logged yet"
+                  description="Invoke an internal tool or run a research workflow to view audit entries."
+                />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Server</TableHead>
+                      <TableHead>Tool</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Latency</TableHead>
+                      <TableHead>Timestamp</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(logsQuery.data ?? []).map((l) => (
+                      <TableRow key={l.id}>
+                        <TableCell className="font-medium">{l.server_name}</TableCell>
+                        <TableCell className="font-mono text-xs">{l.tool_name}</TableCell>
+                        <TableCell>
+                          <StatusChip status={l.status} />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{l.latency_ms} ms</TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {new Date(l.created_at).toLocaleString()}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </div>

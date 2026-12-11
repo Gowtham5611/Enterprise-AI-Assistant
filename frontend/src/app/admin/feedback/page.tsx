@@ -1,10 +1,14 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { ThumbsUp } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
+import { TableSkeleton } from "@/components/ui/skeleton";
+import { StatusChip } from "@/components/ui/status-chip";
 import { apiFetch } from "@/lib/api";
 
 interface FeedbackItem {
@@ -25,33 +29,40 @@ export default function AdminFeedbackPage() {
     <AuthGuard allowedRoles={["admin"]}>
       <AppShell>
         <div className="space-y-6">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Feedback Review</h1>
-            <p className="text-sm text-muted-foreground">
-              User ratings exported into future retrieval fine-tuning sets
-            </p>
-          </div>
+          <PageHeader
+            breadcrumbs={[{ label: "Administration" }, { label: "Feedback" }]}
+            title="Feedback Review"
+            description="User ratings captured from cited chat sessions for future retrieval tuning."
+          />
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Submitted Feedback</CardTitle>
+              <CardTitle>Submitted Feedback</CardTitle>
+              <CardDescription>{(fbQuery.data ?? []).length} submission(s)</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {(fbQuery.data ?? []).length === 0 ? (
-                <p className="text-sm text-muted-foreground">No feedback submitted yet.</p>
+              {fbQuery.isLoading ? (
+                <TableSkeleton rows={4} cols={3} />
+              ) : (fbQuery.data ?? []).length === 0 ? (
+                <EmptyState
+                  icon={ThumbsUp}
+                  title="No feedback submitted yet"
+                  description="Thumbs up/down ratings submitted on chat answers appear here."
+                />
               ) : (
                 fbQuery.data?.map((f) => (
-                  <div key={f.id} className="rounded border p-3 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <Badge variant={f.rating === "up" ? "success" : "destructive"}>
-                        {f.rating === "up" ? "Thumbs Up" : "Thumbs Down"}
-                      </Badge>
-                      <span className="text-muted-foreground">
+                  <div key={f.id} className="rounded-xl border border-border/80 bg-surface-subtle/40 p-4 text-xs space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <StatusChip
+                        status={f.rating === "up" ? "ok" : "failed"}
+                        label={f.rating === "up" ? "Helpful" : "Needs improvement"}
+                      />
+                      <span className="font-mono text-muted-foreground">
                         {new Date(f.created_at).toLocaleString()}
                       </span>
                     </div>
-                    {f.comment && <p className="font-medium">Comment: {f.comment}</p>}
-                    <p className="text-muted-foreground">{f.message_preview}</p>
+                    {f.comment && <p className="font-medium text-foreground">Comment: {f.comment}</p>}
+                    <p className="text-muted-foreground leading-relaxed">{f.message_preview}</p>
                   </div>
                 ))
               )}

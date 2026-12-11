@@ -22,5 +22,5 @@ test("full user flow: login, documents, chat with citations, feedback, admin usa
   await expect(page.getByText(/24 paid leaves/i)).toBeVisible({ timeout: 20_000 });
 
   await page.goto("/admin/usage");
-  await expect(page.getByText(/Usage & Cost/i)).toBeVisible();
+  await expect(page.getByText(/Usage & Metrics/i)).toBeVisible();
 });

@@ -22,17 +22,20 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     const root = document.documentElement;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const mq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
 
     const apply = () => {
-      const dark = mode === "dark" || (mode === "system" && mq.matches);
+      const dark = mode === "dark" || (mode === "system" && Boolean(mq?.matches));
       root.classList.toggle("dark", dark);
       root.style.colorScheme = dark ? "dark" : "light";
     };
 
     apply();
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
+    mq?.addEventListener("change", apply);
+    return () => mq?.removeEventListener("change", apply);
   }, [mode]);
 
   return (

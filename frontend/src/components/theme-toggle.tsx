@@ -11,6 +11,7 @@ export function useResolvedDark(): boolean {
   const [sysDark, setSysDark] = React.useState(false);
 
   React.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     setSysDark(mq.matches);
     const onChange = (e: MediaQueryListEvent) => setSysDark(e.matches);

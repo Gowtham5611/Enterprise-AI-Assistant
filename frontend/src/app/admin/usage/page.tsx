@@ -1,20 +1,16 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { BarChart3, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
+import { LazyBarChart } from "@/components/charts/lazy-bar-chart";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
+import { CardSkeleton } from "@/components/ui/skeleton";
 import { apiFetch } from "@/lib/api";
 
 interface UsageStats {
@@ -58,89 +54,122 @@ export default function AdminUsagePage() {
     <AuthGuard allowedRoles={["admin"]}>
       <AppShell>
         <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Usage &amp; Cost</h1>
-              <p className="text-sm text-muted-foreground">
-                Query volume, token consumption, latency percentiles, and guardrails
-              </p>
-            </div>
-            <Button
-              variant={piiEnabled ? "default" : "outline"}
-              size="sm"
-              onClick={() => togglePii.mutate(!piiEnabled)}
-            >
-              PII Masking: {piiEnabled ? "ON" : "OFF"}
-            </Button>
-          </div>
+          <PageHeader
+            breadcrumbs={[{ label: "Administration" }, { label: "Usage & Metrics" }]}
+            title="Usage & Metrics"
+            description="Query volume, token throughput, latency percentiles, and privacy guardrails."
+            actions={
+              <Button
+                type="button"
+                variant={piiEnabled ? "default" : "outline"}
+                size="sm"
+                onClick={() => togglePii.mutate(!piiEnabled)}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                PII Masking: {piiEnabled ? "ON" : "OFF"}
+              </Button>
+            }
+          />
 
-          <div className="grid gap-4 sm:grid-cols-4">
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-muted-foreground">Total Queries</CardTitle>
-              </CardHeader>
-              <CardContent className="text-2xl font-bold">
-                {stats?.total_queries ?? 0}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-muted-foreground">Total Tokens</CardTitle>
-              </CardHeader>
-              <CardContent className="text-2xl font-bold">
-                {stats?.total_tokens ?? 0}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-muted-foreground">Latency p50 / p95</CardTitle>
-              </CardHeader>
-              <CardContent className="text-2xl font-bold">
-                {stats?.latency_p50_ms ?? 0} / {stats?.latency_p95_ms ?? 0} ms
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-xs text-muted-foreground">Cache Hit Rate</CardTitle>
-              </CardHeader>
-              <CardContent className="text-2xl font-bold">
-                {((stats?.cache_hit_rate ?? 0) * 100).toFixed(1)}%
-              </CardContent>
-            </Card>
-          </div>
+          {usageQuery.isLoading ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <CardSkeleton key={i} lines={1} />
+              ))}
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Total Queries
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-2xl font-bold tracking-tight">
+                  {stats?.total_queries ?? 0}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Total Tokens
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="font-mono text-2xl font-bold tracking-tight">
+                  {(stats?.total_tokens ?? 0).toLocaleString()}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Latency p50 / p95
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="font-mono text-2xl font-bold tracking-tight">
+                  {stats?.latency_p50_ms ?? 0} / {stats?.latency_p95_ms ?? 0} ms
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Cache Hit Rate
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-2xl font-bold tracking-tight">
+                  {((stats?.cache_hit_rate ?? 0) * 100).toFixed(1)}%
+                </CardContent>
+              </Card>
+            </div>
+          )}
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Daily Queries</CardTitle>
+              <CardTitle>Daily Queries</CardTitle>
+              <CardDescription>Daily workspace query volume across tracked periods</CardDescription>
             </CardHeader>
-            <CardContent className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={stats?.daily ?? []}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="date" fontSize={12} />
-                  <YAxis fontSize={12} />
-                  <Tooltip />
-                  <Bar dataKey="queries" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+            <CardContent>
+              {(stats?.daily ?? []).length === 0 ? (
+                <EmptyState
+                  icon={BarChart3}
+                  title="No daily usage data"
+                  description="Query metrics appear here once workspace activity is logged."
+                />
+              ) : (
+                <LazyBarChart
+                  data={stats?.daily ?? []}
+                  xKey="date"
+                  series={[
+                    { dataKey: "queries", name: "Queries", color: "hsl(var(--primary))" },
+                  ]}
+                />
+              )}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Unanswered Questions</CardTitle>
+              <CardTitle>Unanswered Questions</CardTitle>
+              <CardDescription>
+                Queries refused due to missing document evidence — ideal candidates for new knowledge sources
+              </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-2">
               {(stats?.unanswered_questions ?? []).length === 0 ? (
-                <p className="text-sm text-muted-foreground">No unanswered questions logged.</p>
+                <p className="text-sm text-muted-foreground">
+                  All user questions were answered from available documents.
+                </p>
               ) : (
-                <ul className="space-y-2 text-xs">
-                  {stats?.unanswered_questions.map((u, idx) => (
-                    <li key={idx} className="rounded border p-2">
-                      {u.query}
-                    </li>
-                  ))}
-                </ul>
+                stats?.unanswered_questions.map((u, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 px-3.5 py-2.5 text-xs"
+                  >
+                    <span className="font-medium text-foreground">{u.query}</span>
+                    <span className="font-mono text-muted-foreground">
+                      {new Date(u.created_at).toLocaleString()}
+                    </span>
+                  </div>
+                ))
               )}
             </CardContent>
           </Card>

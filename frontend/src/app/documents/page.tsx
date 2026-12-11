@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, Upload, X } from "lucide-react";
+import { RefreshCw, Search, Trash2, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
@@ -12,8 +12,14 @@ import {
 } from "@/components/documents/documents-table";
 import { DocumentViewer } from "@/components/documents/document-viewer";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, Drawer } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { PageHeader } from "@/components/ui/page-header";
+import { Progress } from "@/components/ui/progress";
+import { Select } from "@/components/ui/select";
+import { TableSkeleton } from "@/components/ui/skeleton";
+import { StatusChip } from "@/components/ui/status-chip";
 import {
   API_BASE_URL,
   ApiClientError,
@@ -35,6 +41,14 @@ interface PagePreview {
   text: string;
 }
 
+interface UploadQueueItem {
+  id: string;
+  name: string;
+  status: "uploading" | "queued" | "failed";
+  progress: number;
+  error?: string;
+}
+
 export default function DocumentsPage() {
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
@@ -48,9 +62,12 @@ export default function DocumentsPage() {
   const [uploadTags, setUploadTags] = React.useState("");
   const [uploading, setUploading] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
+  const [uploadQueue, setUploadQueue] = React.useState<UploadQueueItem[]>([]);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
 
   const [previewDoc, setPreviewDoc] = React.useState<DocumentItem | null>(null);
   const [permDoc, setPermDoc] = React.useState<DocumentItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<DocumentItem | null>(null);
   const [permVisibility, setPermVisibility] = React.useState<DocumentItem["visibility"]>("private");
   const [permDept, setPermDept] = React.useState("HR");
   const [permRoles, setPermRoles] = React.useState("");
@@ -84,22 +101,47 @@ export default function DocumentsPage() {
 
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
     setUploading(true);
-    try {
-      for (const file of Array.from(fileList)) {
+    const initialQueue: UploadQueueItem[] = files.map((f, idx) => ({
+      id: `${Date.now()}-${idx}`,
+      name: f.name,
+      status: "uploading",
+      progress: 15,
+    }));
+    setUploadQueue(initialQueue);
+
+    let successCount = 0;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const qid = initialQueue[i].id;
+      try {
+        setUploadQueue((prev) =>
+          prev.map((q) => (q.id === qid ? { ...q, progress: 50 } : q))
+        );
         await uploadDocumentWithPresignedFallback(file, {
           visibility,
           folder: uploadFolder || "/",
           tags: uploadTags,
         });
+        successCount++;
+        setUploadQueue((prev) =>
+          prev.map((q) => (q.id === qid ? { ...q, status: "queued", progress: 100 } : q))
+        );
+      } catch (err) {
+        const msg = err instanceof ApiClientError ? err.message : "Upload failed";
+        setUploadQueue((prev) =>
+          prev.map((q) => (q.id === qid ? { ...q, status: "failed", error: msg } : q))
+        );
+        toast.error(`${file.name}: ${msg}`);
       }
-      toast.success(`Uploaded ${fileList.length} file(s)`);
-      queryClient.invalidateQueries({ queryKey: ["documents"] });
-    } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : "Upload failed");
-    } finally {
-      setUploading(false);
     }
+
+    if (successCount > 0) {
+      toast.success(`Uploaded ${successCount} file(s) to indexing pipeline`);
+      queryClient.invalidateQueries({ queryKey: ["documents"] });
+    }
+    setUploading(false);
   };
 
   const reprocessMutation = useMutation({
@@ -119,12 +161,32 @@ export default function DocumentsPage() {
       apiFetch<{ message: string }>(`/documents/${id}`, { method: "DELETE" }),
     onSuccess: () => {
       toast.success("Document deleted");
+      setDeleteTarget(null);
+      setSelectedIds([]);
       queryClient.invalidateQueries({ queryKey: ["documents"] });
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : "Delete failed");
     },
   });
+
+  const bulkDelete = async () => {
+    for (const id of selectedIds) {
+      await apiFetch(`/documents/${id}`, { method: "DELETE" }).catch(() => null);
+    }
+    toast.success(`Deleted ${selectedIds.length} document(s)`);
+    setSelectedIds([]);
+    queryClient.invalidateQueries({ queryKey: ["documents"] });
+  };
+
+  const bulkReprocess = async () => {
+    for (const id of selectedIds) {
+      await apiFetch(`/documents/${id}/reprocess`, { method: "POST" }).catch(() => null);
+    }
+    toast.success(`Queued ${selectedIds.length} document(s) for reprocessing`);
+    setSelectedIds([]);
+    queryClient.invalidateQueries({ queryKey: ["documents"] });
+  };
 
   const permMutation = useMutation({
     mutationFn: (doc: DocumentItem) =>
@@ -167,63 +229,55 @@ export default function DocumentsPage() {
     }
   };
 
+  const docs = docsQuery.data?.items ?? [];
+
   return (
     <AuthGuard>
       <AppShell>
         <div className="space-y-6">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Documents</h1>
-            <p className="text-sm text-muted-foreground">
-              Upload PDF, DOCX, XLSX, CSV, TXT, or MD files and manage access permissions
-            </p>
-          </div>
+          <PageHeader
+            breadcrumbs={[{ label: "Workspace", href: "/dashboard" }, { label: "Documents" }]}
+            title="Documents"
+            description="Upload PDF, DOCX, XLSX, CSV, TXT, or MD files and manage role-based visibility."
+          />
 
-          {/* Upload Dropzone */}
+          {/* Upload Dropzone Card */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Upload Documents</CardTitle>
+              <CardTitle>Upload Documents</CardTitle>
+              <CardDescription>
+                Default visibility is private unless shared with a department or organization.
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Visibility
-                  </label>
-                  <select
-                    className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={visibility}
-                    onChange={(e) =>
-                      setVisibility(e.target.value as DocumentItem["visibility"])
-                    }
-                  >
-                    <option value="company">Company-wide</option>
-                    <option value="department">Department only</option>
-                    <option value="private">Private</option>
-                    <option value="custom_roles">Custom roles</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Folder
-                  </label>
-                  <Input
-                    className="mt-1"
-                    value={uploadFolder}
-                    onChange={(e) => setUploadFolder(e.target.value)}
-                    placeholder="/policies"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Tags (comma-separated)
-                  </label>
-                  <Input
-                    className="mt-1"
-                    value={uploadTags}
-                    onChange={(e) => setUploadTags(e.target.value)}
-                    placeholder="hr, 2026"
-                  />
-                </div>
+                <Select
+                  id="upload-visibility"
+                  label="Visibility"
+                  value={visibility}
+                  onChange={(e) =>
+                    setVisibility(e.target.value as DocumentItem["visibility"])
+                  }
+                >
+                  <option value="private">Private</option>
+                  <option value="department">Department only</option>
+                  <option value="company">Company-wide</option>
+                  <option value="custom_roles">Custom roles</option>
+                </Select>
+                <Input
+                  id="upload-folder"
+                  label="Folder"
+                  value={uploadFolder}
+                  onChange={(e) => setUploadFolder(e.target.value)}
+                  placeholder="/policies"
+                />
+                <Input
+                  id="upload-tags"
+                  label="Tags (comma-separated)"
+                  value={uploadTags}
+                  onChange={(e) => setUploadTags(e.target.value)}
+                  placeholder="hr, 2026"
+                />
               </div>
 
               <label
@@ -237,44 +291,79 @@ export default function DocumentsPage() {
                   setDragOver(false);
                   handleUploadFiles(e.dataTransfer.files);
                 }}
-                className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 transition-colors ${
-                  dragOver ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"
+                className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-7 text-center transition-colors ${
+                  dragOver
+                    ? "border-primary bg-primary/5"
+                    : "border-border bg-surface-subtle/40 hover:border-primary/50"
                 }`}
               >
-                <Upload className="mb-2 h-8 w-8 text-muted-foreground" />
-                <span className="text-sm font-medium">
+                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary">
+                  <UploadCloud className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <span className="text-sm font-medium text-foreground">
                   {uploading
-                    ? "Uploading..."
-                    : "Drag & drop files here, or click to select"}
+                    ? "Uploading files to queue..."
+                    : "Drag & drop files here, or click to browse"}
                 </span>
                 <span className="mt-1 text-xs text-muted-foreground">
-                  PDF, DOCX, XLSX, CSV, TXT, MD up to 50 MB
+                  Supported: PDF, DOCX, XLSX, CSV, TXT, MD
                 </span>
                 <input
                   type="file"
                   multiple
-                  className="hidden"
+                  className="sr-only"
                   accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md"
                   onChange={(e) => handleUploadFiles(e.target.files)}
                   disabled={uploading}
                 />
               </label>
+
+              {uploadQueue.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-border bg-surface-subtle/50 p-3">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>Upload Queue ({uploadQueue.length})</span>
+                    {!uploading && (
+                      <button
+                        type="button"
+                        onClick={() => setUploadQueue([])}
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  {uploadQueue.map((q) => (
+                    <div key={q.id} className="space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium">{q.name}</span>
+                        <StatusChip status={q.status} />
+                      </div>
+                      <Progress value={q.progress} label={`Upload ${q.name}`} />
+                      {q.error && <p className="text-destructive">{q.error}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
 
-          {/* Filters */}
-          <div className="grid gap-3 sm:grid-cols-4">
+          {/* Search & Filters */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="relative">
-              <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
               <Input
+                aria-label="Search documents by filename"
                 className="pl-9"
                 placeholder="Search filename..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
-            <select
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            <Select
+              aria-label="Filter by indexing status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
             >
@@ -285,26 +374,56 @@ export default function DocumentsPage() {
               <option value="embedding">Embedding</option>
               <option value="indexed">Indexed</option>
               <option value="failed">Failed</option>
-            </select>
+            </Select>
             <Input
+              aria-label="Filter by folder"
               placeholder="Filter folder..."
               value={folderFilter}
               onChange={(e) => setFolderFilter(e.target.value)}
             />
             <Input
+              aria-label="Filter by tag"
               placeholder="Filter tag..."
               value={tagFilter}
               onChange={(e) => setTagFilter(e.target.value)}
             />
           </div>
 
+          {/* Bulk Action Bar */}
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-xs">
+              <span className="font-medium text-foreground">
+                {selectedIds.length} document(s) selected
+              </span>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={bulkReprocess}>
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reprocess selected
+                </Button>
+                <Button type="button" variant="destructive" size="sm" onClick={bulkDelete}>
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Delete selected
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* Table */}
           {docsQuery.isLoading ? (
-            <div className="h-40 animate-pulse rounded-lg bg-muted" />
+            <TableSkeleton rows={6} cols={6} />
           ) : (
             <DocumentsTable
-              docs={docsQuery.data?.items ?? []}
+              docs={docs}
               isAdmin={user?.role === "admin"}
+              selectedIds={selectedIds}
+              onToggleSelect={(id) =>
+                setSelectedIds((prev) =>
+                  prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                )
+              }
+              onToggleSelectAll={(checked) =>
+                setSelectedIds(checked ? docs.map((d) => d.id) : [])
+              }
               onPreview={(d) => setPreviewDoc(d)}
               onEditPerm={(d) => {
                 setPermDoc(d);
@@ -313,46 +432,34 @@ export default function DocumentsPage() {
                 setPermRoles("");
               }}
               onReprocess={(id) => reprocessMutation.mutate(id)}
-              onDelete={(d) => {
-                if (window.confirm(`Delete "${d.filename}" permanently?`)) {
-                  deleteMutation.mutate(d.id);
-                }
-              }}
+              onDelete={(d) => setDeleteTarget(d)}
               onDownload={handleDownload}
             />
           )}
         </div>
 
         {/* Preview Drawer */}
-        {previewDoc && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-black/40">
-            <div className="flex h-full w-full max-w-xl flex-col bg-card p-6 shadow-xl">
-              <div className="flex items-center justify-between border-b pb-4">
-                <div>
-                  <h2 className="font-semibold">{previewDoc.filename}</h2>
-                  <p className="text-xs text-muted-foreground">
-                    {previewDoc.page_count} page(s) · {previewDoc.status}
-                  </p>
-                  {previewDoc.coverage_report && (
-                    <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                      <span>Pages: {previewDoc.coverage_report.pages ?? previewDoc.page_count}</span>
-                      <span>Chunks: {previewDoc.coverage_report.chunks ?? 0}</span>
-                      <span>Tables: {previewDoc.coverage_report.tables ?? 0}</span>
-                      <span>Figures: {previewDoc.coverage_report.figures_analysed ?? 0}</span>
-                      <span>KV: {previewDoc.coverage_report.kv_records ?? 0}</span>
-                      <span>OCR: {previewDoc.coverage_report.ocr_pages ?? 0}</span>
-                    </div>
-                  )}
+        <Drawer
+          open={Boolean(previewDoc)}
+          onClose={() => setPreviewDoc(null)}
+          title={previewDoc?.filename || "Document preview"}
+          subtitle={
+            previewDoc ? `${previewDoc.page_count} page(s) · ${previewDoc.status}` : undefined
+          }
+          className="max-w-xl"
+        >
+          {previewDoc && (
+            <div className="flex h-full flex-col gap-3">
+              {previewDoc.coverage_report && (
+                <div className="flex flex-wrap gap-2 rounded-lg border border-border bg-surface-subtle px-3 py-2 text-[11px] text-muted-foreground">
+                  <span>Pages: {previewDoc.coverage_report.pages ?? previewDoc.page_count}</span>
+                  <span>Chunks: {previewDoc.coverage_report.chunks ?? 0}</span>
+                  <span>Tables: {previewDoc.coverage_report.tables ?? 0}</span>
+                  <span>Figures: {previewDoc.coverage_report.figures_analysed ?? 0}</span>
+                  <span>OCR: {previewDoc.coverage_report.ocr_pages ?? 0}</span>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setPreviewDoc(null)}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-              <div className="mt-4 flex-1 overflow-hidden">
+              )}
+              <div className="flex-1 min-h-0">
                 <DocumentViewer
                   documentId={previewDoc.id}
                   filename={previewDoc.filename}
@@ -362,70 +469,91 @@ export default function DocumentsPage() {
                 />
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </Drawer>
 
         {/* Permission Dialog */}
-        {permDoc && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <Card className="w-full max-w-md">
-              <CardHeader>
-                <CardTitle className="text-base">
-                  Permissions: {permDoc.filename}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div>
-                  <label className="text-xs font-medium">Visibility</label>
-                  <select
-                    className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={permVisibility}
-                    onChange={(e) =>
-                      setPermVisibility(e.target.value as DocumentItem["visibility"])
-                    }
-                  >
-                    <option value="private">Private</option>
-                    <option value="department">Department</option>
-                    <option value="company">Company</option>
-                    <option value="custom_roles">Custom Roles</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium">Department</label>
-                  <Input
-                    className="mt-1"
-                    value={permDept}
-                    onChange={(e) => setPermDept(e.target.value)}
-                  />
-                </div>
-                {permVisibility === "custom_roles" && (
-                  <div>
-                    <label className="text-xs font-medium">
-                      Allowed Roles (comma-separated)
-                    </label>
-                    <Input
-                      className="mt-1"
-                      placeholder="admin, manager"
-                      value={permRoles}
-                      onChange={(e) => setPermRoles(e.target.value)}
-                    />
-                  </div>
-                )}
-                <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={() => setPermDoc(null)}>
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => permMutation.mutate(permDoc)}
-                    disabled={permMutation.isPending}
-                  >
-                    Save
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
+        <Dialog
+          open={Boolean(permDoc)}
+          onClose={() => setPermDoc(null)}
+          title={permDoc ? `Permissions: ${permDoc.filename}` : "Edit Permissions"}
+          description="Control which departments or roles can search this document."
+        >
+          {permDoc && (
+            <div className="space-y-4">
+              <Select
+                id="perm-visibility"
+                label="Visibility"
+                value={permVisibility}
+                onChange={(e) =>
+                  setPermVisibility(e.target.value as DocumentItem["visibility"])
+                }
+              >
+                <option value="private">Private</option>
+                <option value="department">Department</option>
+                <option value="company">Company</option>
+                <option value="custom_roles">Custom Roles</option>
+              </Select>
+              <Input
+                id="perm-dept"
+                label="Department"
+                value={permDept}
+                onChange={(e) => setPermDept(e.target.value)}
+              />
+              {permVisibility === "custom_roles" && (
+                <Input
+                  id="perm-roles"
+                  label="Allowed Roles (comma-separated)"
+                  placeholder="admin, manager"
+                  value={permRoles}
+                  onChange={(e) => setPermRoles(e.target.value)}
+                />
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setPermDoc(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  loading={permMutation.isPending}
+                  onClick={() => permMutation.mutate(permDoc)}
+                >
+                  Save changes
+                </Button>
+              </div>
+            </div>
+          )}
+        </Dialog>
+
+        {/* Delete Confirmation Dialog */}
+        <Dialog
+          open={Boolean(deleteTarget)}
+          onClose={() => setDeleteTarget(null)}
+          title="Delete Document"
+          description="This permanently removes the file and all indexed vector chunks."
+        >
+          {deleteTarget && (
+            <div className="space-y-4">
+              <p className="text-sm text-foreground">
+                Are you sure you want to delete{" "}
+                <span className="font-semibold">{deleteTarget.filename}</span>?
+              </p>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  loading={deleteMutation.isPending}
+                  onClick={() => deleteMutation.mutate(deleteTarget.id)}
+                >
+                  Delete permanently
+                </Button>
+              </div>
+            </div>
+          )}
+        </Dialog>
       </AppShell>
     </AuthGuard>
   );

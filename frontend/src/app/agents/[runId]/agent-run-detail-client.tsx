@@ -4,13 +4,15 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ArrowLeft, CheckCircle2, Clock } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
+import { MarkdownContent } from "@/components/markdown-content";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { CardSkeleton } from "@/components/ui/skeleton";
+import { StatusChip } from "@/components/ui/status-chip";
 import { apiFetch } from "@/lib/api";
 
 interface AgentRunDetail {
@@ -59,70 +61,80 @@ export function AgentRunDetailClient({ runId }: { runId: string }) {
     <AuthGuard>
       <AppShell>
         <div className="space-y-6">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/agents"
-              className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Agents
-            </Link>
-          </div>
+          <Link
+            href="/agents"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back to Agents
+          </Link>
 
           {runQuery.isLoading || !run ? (
-            <div className="h-40 animate-pulse rounded-lg bg-muted" />
+            <div className="space-y-4">
+              <CardSkeleton lines={3} />
+              <CardSkeleton lines={4} />
+            </div>
           ) : (
             <>
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h1 className="text-xl font-bold">{run.task}</h1>
-                  <p className="text-xs text-muted-foreground">
-                    Run {run.id} · {new Date(run.created_at).toLocaleString()}
-                  </p>
-                </div>
-                <Badge variant={run.status === "completed" ? "success" : "secondary"}>
-                  {run.status}
-                </Badge>
-              </div>
+              <PageHeader
+                breadcrumbs={[
+                  { label: "Agents", href: "/agents" },
+                  { label: run.id.slice(0, 8) },
+                ]}
+                title={run.task}
+                description={`Run ${run.id} · ${new Date(run.created_at).toLocaleString()}`}
+                actions={<StatusChip status={run.status} />}
+              />
 
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Step Trace</CardTitle>
+                  <CardTitle>Step Trace</CardTitle>
+                  <CardDescription>Execution timeline and sandboxed tool code</CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-3">
-                  {run.steps.map((s, i) => (
-                    <div key={i} className="rounded-md border p-3 text-xs space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 font-semibold capitalize">
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                          {s.agent}
+                <CardContent>
+                  <ol className="relative space-y-3 border-l-2 border-border pl-5 ml-2">
+                    {run.steps.map((s, i) => (
+                      <li
+                        key={i}
+                        className="relative rounded-xl border border-border/80 bg-surface-subtle/40 p-3.5 text-xs space-y-2"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="absolute -left-[29px] top-3.5 flex h-5 w-5 items-center justify-center rounded-full bg-card ring-2 ring-border"
+                        >
+                          {s.status === "completed" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          ) : (
+                            <Clock className="h-3.5 w-3.5 text-amber-600" />
+                          )}
                         </span>
-                        <Badge variant="outline">{s.duration_ms ?? 0} ms</Badge>
-                      </div>
-                      {s.output_summary && (
-                        <p className="text-muted-foreground">{s.output_summary}</p>
-                      )}
-                      {s.code && (
-                        <pre className="overflow-x-auto rounded bg-muted p-2 font-mono text-[11px]">
-                          {s.code}
-                        </pre>
-                      )}
-                    </div>
-                  ))}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold capitalize text-foreground">{s.agent}</span>
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {s.duration_ms ?? 0} ms
+                          </Badge>
+                        </div>
+                        {s.output_summary && (
+                          <p className="text-muted-foreground leading-relaxed">{s.output_summary}</p>
+                        )}
+                        {s.code && (
+                          <pre className="overflow-x-auto rounded-lg border border-border/70 bg-card p-2.5 font-mono text-[11px]">
+                            {s.code}
+                          </pre>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
                 </CardContent>
               </Card>
 
               {run.result?.markdown && (
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base">
-                      {run.result.title || "Output"}
-                    </CardTitle>
+                    <CardTitle>{run.result.title || "Output"}</CardTitle>
                   </CardHeader>
-                  <CardContent className="prose prose-sm dark:prose-invert max-w-none">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {run.result.markdown}
-                    </ReactMarkdown>
+                  <CardContent>
+                    <MarkdownContent content={run.result.markdown} />
                   </CardContent>
                 </Card>
               )}

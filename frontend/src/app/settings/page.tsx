@@ -1,17 +1,26 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
+import { LogOut, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PageHeader } from "@/components/ui/page-header";
+import { StatusChip } from "@/components/ui/status-chip";
 import { ApiClientError, authApi } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { useThemeStore } from "@/store/theme";
+
+const IDLE_MINUTES = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES || "30");
 
 export default function SettingsPage() {
-  const { user, setUser, theme, setTheme } = useAuthStore();
+  const router = useRouter();
+  const { user, setUser, refreshToken, logout } = useAuthStore();
+  const { mode, setMode } = useThemeStore();
   const [name, setName] = React.useState(user?.name ?? "");
   const [department, setDepartment] = React.useState(user?.department ?? "");
   const [saving, setSaving] = React.useState(false);
@@ -30,7 +39,7 @@ export default function SettingsPage() {
       const updated = await authApi.updateMe({
         name,
         department,
-        preferences: { theme },
+        preferences: { theme: mode },
       });
       setUser(updated);
       toast.success("Profile updated");
@@ -41,16 +50,27 @@ export default function SettingsPage() {
     }
   };
 
+  const handleSignOut = async () => {
+    try {
+      await authApi.logout(refreshToken);
+    } catch {
+      // ignore logout error
+    } finally {
+      logout();
+      toast.success("Signed out");
+      router.push("/login");
+    }
+  };
+
   return (
     <AuthGuard>
       <AppShell>
-        <div className="mx-auto max-w-2xl space-y-6">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
-            <p className="text-sm text-muted-foreground">
-              Manage your profile and appearance preferences
-            </p>
-          </div>
+        <div className="mx-auto max-w-3xl space-y-6">
+          <PageHeader
+            breadcrumbs={[{ label: "Workspace", href: "/dashboard" }, { label: "Settings" }]}
+            title="Settings"
+            description="Manage your profile, visual theme preference, and active session security."
+          />
 
           <Card>
             <CardHeader>
@@ -61,47 +81,88 @@ export default function SettingsPage() {
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSave} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Full Name</label>
-                  <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Department</label>
-                  <Input
-                    value={department}
-                    onChange={(e) => setDepartment(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="flex items-center justify-between pt-2">
-                  <span className="text-sm font-medium">Theme</span>
-                  <div className="flex gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={theme === "light" ? "default" : "outline"}
-                      onClick={() => setTheme("light")}
-                    >
-                      Light
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={theme === "dark" ? "default" : "outline"}
-                      onClick={() => setTheme("dark")}
-                    >
-                      Dark
-                    </Button>
-                  </div>
-                </div>
-                <Button type="submit" disabled={saving}>
+                <Input
+                  id="settings-name"
+                  label="Full Name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+                <Input
+                  id="settings-department"
+                  label="Department"
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value)}
+                  required
+                />
+                <Button type="submit" loading={saving}>
                   {saving ? "Saving..." : "Save changes"}
                 </Button>
               </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Appearance</CardTitle>
+              <CardDescription>
+                Theme preference is saved locally per browser without storing account credentials.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === "system" ? "default" : "outline"}
+                onClick={() => setMode("system")}
+              >
+                <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                System
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === "light" ? "default" : "outline"}
+                onClick={() => setMode("light")}
+              >
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                Light
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === "dark" ? "default" : "outline"}
+                onClick={() => setMode("dark")}
+              >
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                Dark
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+                  Current Session
+                </CardTitle>
+                <CardDescription>
+                  Tokens are scoped to this browser tab session and clear automatically on close or{" "}
+                  {IDLE_MINUTES} minutes of inactivity.
+                </CardDescription>
+              </div>
+              <StatusChip status="active" label="Active session" />
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                Role: <strong className="text-foreground capitalize">{user?.role}</strong> ·
+                Department: <strong className="text-foreground">{user?.department}</strong>
+              </p>
+              <Button type="button" variant="destructive" size="sm" onClick={handleSignOut}>
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                Sign out
+              </Button>
             </CardContent>
           </Card>
         </div>
