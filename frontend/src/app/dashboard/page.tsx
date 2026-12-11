@@ -69,8 +69,8 @@ export default function DashboardPage() {
     queryFn: async () => {
       const origin = API_BASE_URL.replace(/\/api\/v1$/, "");
       const res = await fetch(`${origin}/api/ready`);
-      if (!res.ok) return { status: "degraded" };
-      return (await res.json()) as { status?: string };
+      if (!res.ok) return { ready: false };
+      return (await res.json()) as { ready?: boolean; status?: string };
     },
     retry: false,
   });
@@ -98,7 +98,9 @@ export default function DashboardPage() {
     }));
 
   const readyStatus =
-    readyQuery.data?.status === "ok" || readyQuery.data?.status === "ready"
+    readyQuery.data?.ready === true ||
+    readyQuery.data?.status === "ok" ||
+    readyQuery.data?.status === "ready"
       ? "operational"
       : readyQuery.isLoading
       ? "waiting"

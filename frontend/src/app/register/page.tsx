@@ -7,14 +7,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { ApiClientError, authApi } from "@/lib/api";
+import { siteConfig } from "@/config/site";
 import { useAuthStore } from "@/store/auth";
 import { AuthSplitLayout } from "@/components/auth-split-layout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
-const SUPPORT_EMAIL =
-  process.env.NEXT_PUBLIC_CONTACT_EMAIL || "gowthammysonrgr@gmail.com";
+const SUPPORT_EMAIL = siteConfig.contactEmail;
 
 export default function RegisterPage() {
   const router = useRouter();

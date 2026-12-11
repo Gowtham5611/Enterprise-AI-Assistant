@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { AlertTriangle, RotateCcw } from "lucide-react";
+import { Footer } from "@/components/footer";
 import { BrandLogo } from "@/components/ui/brand-logo";
 import { Button } from "@/components/ui/button";
 
@@ -43,6 +44,8 @@ export default function GlobalErrorPage({
           </div>
         </div>
       </main>
+
+      <Footer variant="compact" />
     </div>
   );
 }

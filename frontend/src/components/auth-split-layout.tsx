@@ -3,6 +3,7 @@
 import * as React from "react";
 import { BookOpenCheck, FileCheck2, FlaskConical, ShieldCheck } from "lucide-react";
 import { BrandLogo } from "@/components/ui/brand-logo";
+import { Footer } from "@/components/footer";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 const HIGHLIGHTS = [
@@ -128,6 +129,8 @@ export function AuthSplitLayout({ children }: { children: React.ReactNode }) {
         >
           <div className="w-full max-w-md">{children}</div>
         </main>
+
+        <Footer variant="full" />
       </div>
     </div>
   );

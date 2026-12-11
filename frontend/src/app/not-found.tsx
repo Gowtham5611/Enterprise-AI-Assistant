@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft, SearchX } from "lucide-react";
+import { Footer } from "@/components/footer";
 import { BrandLogo } from "@/components/ui/brand-logo";
 import { Button } from "@/components/ui/button";
 
@@ -43,6 +44,8 @@ export default function NotFoundPage() {
           </div>
         </div>
       </main>
+
+      <Footer variant="compact" />
     </div>
   );
 }

@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { CommandPalette } from "@/components/command-palette";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { Footer } from "@/components/footer";
 import { OllamaStatusBanner } from "@/components/ollama-banner";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -346,6 +347,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <ErrorBoundary>{children}</ErrorBoundary>
           </div>
         </main>
+
+        <Footer variant="compact" />
       </div>
 
       <CommandPalette
