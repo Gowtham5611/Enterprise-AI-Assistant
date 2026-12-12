@@ -156,11 +156,11 @@ export function DocumentsTable({
                     <FileText className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
-                    <p className="truncate max-w-[200px] sm:max-w-[260px]" title={doc.filename}>
+                    <p className="truncate max-w-[165px] sm:max-w-[195px]" title={doc.filename}>
                       {doc.filename}
                     </p>
                     {formatDocumentError(doc.error) && (
-                      <p className="mt-0.5 max-w-[260px] text-xs text-destructive">
+                      <p className="mt-0.5 max-w-[195px] text-xs text-destructive">
                         {formatDocumentError(doc.error)}
                       </p>
                     )}
@@ -200,7 +200,7 @@ export function DocumentsTable({
 
               {isAdmin && (
                 <TableCell className="text-xs text-muted-foreground">
-                  <span className="block max-w-[180px] truncate" title={doc.owner_email || doc.owner_id}>
+                  <span className="block max-w-[130px] truncate" title={doc.owner_email || doc.owner_id}>
                     {doc.owner_email || doc.owner_id.slice(0, 8)}
                   </span>
                 </TableCell>

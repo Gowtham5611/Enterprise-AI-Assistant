@@ -37,7 +37,7 @@ export function StatusChip({
     : "bg-slate-400";
 
   return (
-    <Badge variant={variant} className={cn("font-medium", className)}>
+    <Badge variant={variant} className={cn("whitespace-nowrap font-medium", className)}>
       <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", dotColor)} aria-hidden="true" />
       <span>{label ?? status}</span>
     </Badge>

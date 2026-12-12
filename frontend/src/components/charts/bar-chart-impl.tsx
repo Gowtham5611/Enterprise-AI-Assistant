@@ -58,6 +58,7 @@ export default function BarChartImpl({
               dataKey={s.dataKey}
               name={s.name || s.dataKey}
               fill={s.color}
+              isAnimationActive={false}
               radius={[4, 4, 0, 0]}
             />
           ))}

@@ -70,4 +70,29 @@ test.describe("Sign-in security and session isolation", () => {
 
     await ctx1.close();
   });
+
+  test("idle timeout signs out inactive session and displays expiry notice", async ({
+    browser,
+  }) => {
+    test.skip(!ADMIN_EMAIL || !ADMIN_PASSWORD, "Set ADMIN_EMAIL and ADMIN_PASSWORD to run idle timeout E2E");
+
+    const ctx = await browser.newContext();
+    await ctx.addInitScript(() => {
+      (window as unknown as { __IDLE_TIMEOUT_MS__?: number }).__IDLE_TIMEOUT_MS__ = 1200;
+    });
+    const page = await ctx.newPage();
+
+    await page.goto("/login");
+    await page.getByLabel(/work email/i).fill(ADMIN_EMAIL);
+    await page.getByLabel(/password/i).fill(ADMIN_PASSWORD);
+    await page.getByRole("button", { name: /sign in/i }).click();
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 15_000 });
+
+    // Wait beyond 1200ms idle threshold without activity
+    await page.waitForURL(/\/login\?reason=expired/, { timeout: 10_000 });
+    await expect(
+      page.getByText(/Session expired, please sign in again\./i)
+    ).toBeVisible();
+    await ctx.close();
+  });
 });

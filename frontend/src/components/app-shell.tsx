@@ -196,7 +196,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             collapsed ? "justify-center" : "justify-between px-4"
           )}
         >
-          <Link href="/dashboard" aria-label="Enterprise AI Dashboard" className="min-w-0">
+          <Link
+            href="/dashboard"
+            aria-label={collapsed ? "Enterprise AI Dashboard" : undefined}
+            className="min-w-0"
+          >
             <BrandLogo compact={collapsed} />
           </Link>
           {!collapsed && (
@@ -283,7 +287,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               variant="outline"
               size="sm"
               onClick={() => setPaletteOpen(true)}
-              aria-label="Open command palette"
+              title="Open command palette (Ctrl+K)"
               className="hidden sm:inline-flex h-8 gap-2 px-2.5 text-xs text-muted-foreground font-normal"
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
@@ -311,13 +315,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  aria-label="Account menu"
                   className="h-9 gap-2 px-2"
                 >
                   <Avatar name={user?.name} size="sm" />
                   <span className="hidden max-w-[130px] truncate text-xs font-medium sm:inline">
                     {user?.name || "Account"}
                   </span>
+                  <span className="sr-only">account menu</span>
                 </Button>
               }
             >

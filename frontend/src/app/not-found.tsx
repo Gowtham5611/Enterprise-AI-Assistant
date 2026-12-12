@@ -9,7 +9,7 @@ export default function NotFoundPage() {
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <header className="border-b border-border/70 bg-card/80 px-6 py-4">
         <div className="mx-auto flex max-w-6xl items-center justify-between">
-          <Link href="/dashboard" aria-label="Enterprise AI home">
+          <Link href="/dashboard">
             <BrandLogo />
           </Link>
         </div>

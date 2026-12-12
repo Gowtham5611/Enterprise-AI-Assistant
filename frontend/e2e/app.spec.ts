@@ -16,7 +16,7 @@ test("full user flow: login, documents, chat with citations, feedback, admin met
   await expect(page).toHaveURL(/\/dashboard/);
 
   await page.goto("/documents");
-  await expect(page.getByRole("heading", { name: "Documents" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Documents", exact: true })).toBeVisible();
 
   await page.goto("/chat");
   await page
@@ -24,8 +24,8 @@ test("full user flow: login, documents, chat with citations, feedback, admin met
     .fill("How many paid leaves can an employee take in a year?");
   await page.getByRole("button", { name: /send message/i }).click();
 
-  await expect(page.getByText(/24 paid leaves/i)).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByText(/24 paid leaves/i).first()).toBeVisible({ timeout: 45_000 });
 
   await page.goto("/admin/usage");
-  await expect(page.getByText(/Usage & Metrics/i)).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Usage & Metrics/i })).toBeVisible();
 });

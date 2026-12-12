@@ -21,13 +21,13 @@ describe("LoginPage", () => {
     window.history.replaceState({}, "", "/login");
   });
 
-  it("renders empty email and password fields with proper autocomplete attributes", () => {
+  it("renders empty email and password fields with proper autocomplete attributes", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ registration_enabled: false }),
+        json: async () => ({ ready: true, registration_enabled: false }),
       })
     );
 
@@ -44,6 +44,9 @@ describe("LoginPage", () => {
     expect(passwordInput).toHaveAttribute("autocomplete", "current-password");
 
     expect(screen.getByRole("button", { name: /sign in/i })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/All systems operational/i)).toBeInTheDocument();
+    });
   });
 
   it("shows invitation-only message when public registration is disabled", async () => {
@@ -52,7 +55,7 @@ describe("LoginPage", () => {
       vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ registration_enabled: false }),
+        json: async () => ({ ready: true, registration_enabled: false }),
       })
     );
 
@@ -65,14 +68,14 @@ describe("LoginPage", () => {
     expect(screen.queryByText(/Create account/i)).not.toBeInTheDocument();
   });
 
-  it("shows session expired notice when redirected with reason=expired", () => {
+  it("shows session expired notice when redirected with reason=expired", async () => {
     window.history.replaceState({}, "", "/login?reason=expired&next=%2Fdocuments");
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ registration_enabled: false }),
+        json: async () => ({ ready: true, registration_enabled: false }),
       })
     );
 
@@ -80,5 +83,8 @@ describe("LoginPage", () => {
     expect(
       screen.getByText(/Session expired, please sign in again\./i)
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/All systems operational/i)).toBeInTheDocument();
+    });
   });
 });

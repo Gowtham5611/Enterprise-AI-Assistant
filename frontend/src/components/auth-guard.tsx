@@ -28,6 +28,7 @@ export function AuthGuard({ children, allowedRoles }: AuthGuardProps) {
   const router = useRouter();
   const pathname = usePathname();
   const queryClient = useQueryClient();
+  const expiredRef = React.useRef(false);
   const { user, accessToken, refreshToken, hydrated, lastActivityAt, touchActivity, logout } =
     useAuthStore();
 
@@ -50,7 +51,7 @@ export function AuthGuard({ children, allowedRoles }: AuthGuardProps) {
   React.useEffect(() => {
     if (!hydrated) return;
     if (!accessToken || !user) {
-      router.replace(buildLoginRedirect(false));
+      router.replace(buildLoginRedirect(expiredRef.current));
       return;
     }
     if (allowedRoles && !allowedRoles.includes(user.role)) {
@@ -86,6 +87,7 @@ export function AuthGuard({ children, allowedRoles }: AuthGuardProps) {
       const timeoutMs = getIdleTimeoutMs();
       const latest = useAuthStore.getState().lastActivityAt || lastActivityAt;
       if (latest > 0 && Date.now() - latest >= timeoutMs) {
+        expiredRef.current = true;
         void authApi.logout(refreshToken).catch(() => null);
         logout();
         queryClient.clear();
