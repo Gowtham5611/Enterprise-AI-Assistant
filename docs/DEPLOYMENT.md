@@ -19,11 +19,11 @@ Keep these secrets in a password manager or local `.private/` note (never commit
 
 ---
 
-## Step 2: Secure AWS Root Account, MFA, Billing Alarm & Local CLI
+## Step 2: Secure AWS Root Account, MFA, Usage Alerts & Local CLI
 
 1. Enable **MFA** on your AWS root account.
 2. Create an IAM admin user (or SSO profile) for bootstrap operations.
-3. Enable billing alerts in **AWS Billing and Cost Management -> Billing preferences -> Receive Billing Alerts**.
+3. Enable CloudWatch account threshold notifications in your AWS account console preferences.
 4. Configure AWS CLI on Windows PowerShell:
    ```powershell
    aws --version
@@ -151,7 +151,9 @@ Remove-Item Env:ADMIN_PASSWORD
   ```
   (Or `make show-url` from the repository root.)
 - **Initial admin account**: Created once before deploy via `scripts/seed_admin.py` (`make seed-admin`).
-- **Registration policy (`DEPLOY_MODE=aws`)**: Public self-registration is disabled by default (`REGISTRATION_ENABLED=false`). `POST /api/v1/auth/register` returns `403`, `/register` shows a disabled notice, and the sign-in screen hides the create-account link. Administrators create accounts on `/admin/users` or via `scripts/seed_admin.py` / `scripts/seed_viewer.py` so shared embedding and LLM rate limits remain protected. Local mode keeps registration enabled.
+- **Registration policy (`DEPLOY_MODE=aws`)**: Public self-registration is disabled by default (`REGISTRATION_ENABLED=false`). `POST /api/v1/auth/register` returns `403`, `/register` displays an invitation-only notice, and the sign-in screen hides the create-account link (`Access is by invitation. Contact your administrator`). Administrators provision accounts on `/admin/users` (`Create User` dialog) or via `scripts/seed_admin.py` / `scripts/seed_viewer.py` so shared embedding and LLM rate limits remain protected. Local mode keeps registration enabled.
+- **Session & sign-in behavior**: Access and refresh tokens are kept strictly in browser `sessionStorage` (never `localStorage`), cleared on sign-out along with cached conversation/query state, and never shared across browser tabs or restarts — every new visit or tab prompts for sign-in. Protected routes redirect to `/login?next=<path>` and return after sign-in. Inactive sessions expire automatically after `NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES` (default `30` minutes) with a `"Session expired, please sign in again"` notice. Credential inputs start empty (`autoComplete="off"` on email, `autoComplete="current-password"` on password); note that a browser's built-in saved-password autofill remains under the user's browser settings outside application control.
+- **Site & Connect footer config**: Footer links, repository URL, and contact email default from `frontend/src/config/site.ts` and can be overridden at static export build time with `NEXT_PUBLIC_GITHUB_URL`, `NEXT_PUBLIC_LINKEDIN_URL`, `NEXT_PUBLIC_PORTFOLIO_URL`, `NEXT_PUBLIC_CONTACT_EMAIL`, `NEXT_PUBLIC_REPO_URL`, and `NEXT_PUBLIC_APP_VERSION`.
 - **Demo accounts**: Local seed accounts (`admin@company.com`, `manager@company.com`, `employee@company.com`) are restricted to `DEPLOY_MODE=local` and are never seeded in AWS.
 - **Inspect existing users**: Run `scripts/list_users.py` (`make list-users`) to print email, role, active flag, and creation date (never password hashes).
 - **Recover forgotten password**: Update an existing user's password via `scripts/reset_admin_password.py` (`make reset-admin`):

@@ -2,6 +2,19 @@
 
 All notable releases for the **Enterprise AI Knowledge & Research Assistant** serverless AWS platform.
 
+## [v1.0.14] - 2026-12-12
+### Enterprise UI Redesign, Session Hardening & Quality Verification
+- Added design system tokens (`frontend/src/design/tokens.ts`), UI primitives (`frontend/src/components/ui/`), self-hosted `Inter` and `JetBrains Mono` fonts (`next/font`), Light/Dark theme persistence, `Ctrl/Cmd+K` command palette, `404`/`error` boundaries, and documentation (`docs/DESIGN_SYSTEM.md`).
+- Redesigned every workspace and administration screen (`/login`, `/register`, `/dashboard`, `/documents`, `/chat`, `/research`, `/agents`, `/settings`, `/admin/*`) with zero horizontal overflow across `390px`, `834px`, and `1440px` viewports.
+- Hardened authentication behavior: cleared all default/demo credential inputs and placeholders from frontend code, switched token storage exclusively to `sessionStorage` (no cross-session auto-login), added `?next=` return redirects, cache clearing on sign-out, and configurable inactivity expiry (`NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES`, default `30`).
+- Added a global `Footer` (`frontend/src/config/site.ts`, `frontend/src/components/footer.tsx`) with Connect links, author attribution, injected release badge, and live `/api/ready` status indicator across all pages.
+- Audited before/after quality (`docs/UI_AUDIT.md`): achieved `0` serious/critical `@axe-core/playwright` violations across 12 routes and `100 / 100 / 100 / 100` Lighthouse scores on `/login` (desktop & mobile), plus refreshed README screenshots from the live CloudFront deployment.
+
+## [v1.0.12 – v1.0.13] - 2026-12-09
+### Durable Terraform Validation & CI Release Gate
+- Resolved Terraform `Cycle` between `custom_domain` and `acm_certificate_arn` by moving the mutual consistency rule to a `lifecycle { precondition }` on `aws_cloudfront_distribution` and adding `scripts/check_variable_validations.py` to prevent cross-variable cycles in CI.
+- Made `ci.yml` callable via `workflow_call` and gated `deploy.yml` (`needs: ci`) so tags cannot deploy unless every CI check passes; added `scripts/prepush_check.ps1` / `.sh` and updated `CONTRIBUTING.md`.
+
 ## [v1.0.10 – v1.0.11] - 2026-12-09
 ### Large-Document Resiliency, Optional Custom Domain & Admin Account Tools
 - Added shared DynamoDB/Redis/in-memory `EmbeddingRateLimiter` (`GEMINI_EMBED_TPM_BUDGET=24000`, `GEMINI_EMBED_QUERY_RESERVE=3000`) and batched `GeminiEmbeddingProvider` (`GEMINI_EMBED_BATCH_SIZE=32`) with `RetryInfo.retryDelay` parsing across embeddings and LLM providers.
