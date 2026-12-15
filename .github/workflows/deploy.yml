@@ -59,6 +59,15 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Run database migrations (Alembic)
+        run: |
+          set +x
+          DB_URL=$(aws ssm get-parameter --name "/enterprise-rag/prod/database_url" --with-decryption --region "${{ env.AWS_REGION }}" --query "Parameter.Value" --output text)
+          echo "::add-mask::${DB_URL}"
+          cd backend
+          python -m pip install --quiet alembic "sqlalchemy[asyncio]>=2.0.35" "asyncpg>=0.29.0" "pydantic>=2.9.0" "pydantic-settings>=2.5.0" greenlet
+          DATABASE_URL="${DB_URL}" python -m alembic upgrade head
+
       - name: Upload Lambda artifacts to S3 artifact prefix
         run: |
           aws s3 cp infra/terraform/builds/ "s3://${{ vars.TF_STATE_BUCKET }}/artifacts/" \
