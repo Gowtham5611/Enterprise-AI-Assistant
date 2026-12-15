@@ -29,7 +29,7 @@ from app.db.models import (
     User,
 )
 from app.deps import get_current_user, get_db, require_roles
-from app.schemas.auth import RoleType, UserOut
+from app.schemas.auth import RoleType, UserOut, UserStatusType
 from app.schemas.document import DocumentOut
 from app.services.mcp.client import call_mcp_tool, load_mcp_servers
 from app.services.permissions import apply_document_access_filter
@@ -43,17 +43,43 @@ class AdminUserCreate(BaseModel):
 
     email: EmailStr
     name: str = Field(min_length=1, max_length=255)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=10, max_length=128)
     role: RoleType = "employee"
     department: str = Field(default="Engineering", min_length=1, max_length=128)
 
 
 class AdminUserUpdate(BaseModel):
-    """Admin user role, department, or active status update."""
+    """Admin user role, department, status, or quota update."""
 
     role: RoleType | None = None
     department: str | None = None
     is_active: bool | None = None
+    status: UserStatusType | None = None
+    quota_max_documents: int | None = Field(default=None, ge=1, le=10000)
+    quota_max_storage_mb: int | None = Field(default=None, ge=1, le=100000)
+    quota_daily_chat_messages: int | None = Field(default=None, ge=1, le=50000)
+    quota_daily_image_analyses: int | None = Field(default=None, ge=1, le=5000)
+    quota_daily_research_jobs: int | None = Field(default=None, ge=1, le=1000)
+
+
+class AdminUserApproveRequest(BaseModel):
+    """Approve a pending user with role, department, and optional quota overrides."""
+
+    role: RoleType = "employee"
+    department: str | None = Field(default=None, min_length=1, max_length=128)
+    quota_max_documents: int | None = Field(default=None, ge=1, le=10000)
+    quota_max_storage_mb: int | None = Field(default=None, ge=1, le=100000)
+    quota_daily_chat_messages: int | None = Field(default=None, ge=1, le=50000)
+    quota_daily_image_analyses: int | None = Field(default=None, ge=1, le=5000)
+    quota_daily_research_jobs: int | None = Field(default=None, ge=1, le=1000)
+
+
+class BulkApproveRequest(BaseModel):
+    """Bulk approve pending registration requests."""
+
+    user_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+    role: RoleType = "employee"
+    department: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class SettingUpdate(BaseModel):
@@ -89,10 +115,22 @@ async def get_dashboard_overview(
         recent_stmt = recent_stmt.where(UsageLog.user_id == current_user.id)
     recent_logs = (await db.execute(recent_stmt)).scalars().all()
 
+    pending_users_count = 0
+    if current_user.role == "admin":
+        pending_users_count = int(
+            (
+                await db.execute(
+                    select(func.count(User.id)).where(User.status == "pending")
+                )
+            ).scalar()
+            or 0
+        )
+
     return {
         "total_documents": total_docs,
         "indexed_documents": sum(1 for d in docs if d.status == "indexed"),
         "total_questions": int(total_questions),
+        "pending_users_count": pending_users_count,
         "processing_queue": queue_docs[:10],
         "recent_activity": [
             {
@@ -117,9 +155,15 @@ async def get_dashboard_overview(
 
 
 @router.get("/users", response_model=list[UserOut], dependencies=[admin_only])
-async def list_users(db: AsyncSession = Depends(get_db)) -> list[UserOut]:
-    """List all users."""
-    res = await db.execute(select(User).order_by(User.created_at.desc()))
+async def list_users(
+    status_filter: UserStatusType | None = Query(default=None, alias="status"),
+    db: AsyncSession = Depends(get_db),
+) -> list[UserOut]:
+    """List all users (optionally filtered by account status)."""
+    stmt = select(User).order_by(User.created_at.desc())
+    if status_filter is not None:
+        stmt = stmt.where(User.status == status_filter)
+    res = await db.execute(stmt)
     return [UserOut.model_validate(u) for u in res.scalars().all()]
 
 
@@ -147,7 +191,10 @@ async def create_user_by_admin(
         hashed_password=hash_password(payload.password),
         role=payload.role,
         department=payload.department.strip(),
+        status="active",
         is_active=True,
+        approved_by=admin_user.id,
+        approved_at=datetime.now(UTC),
     )
     db.add(user)
     await db.flush()
@@ -172,7 +219,7 @@ async def update_user(
     db: AsyncSession = Depends(get_db),
     admin_user: User = Depends(require_roles("admin")),
 ) -> UserOut:
-    """Update a user's role, department, or active status."""
+    """Update a user's role, department, status, or quota overrides."""
     res = await db.execute(select(User).where(User.id == user_id))
     user = res.scalar_one_or_none()
     if user is None:
@@ -182,8 +229,28 @@ async def update_user(
         user.role = payload.role
     if payload.department is not None:
         user.department = payload.department.strip()
-    if payload.is_active is not None:
+    if payload.status is not None:
+        user.status = payload.status
+        user.is_active = payload.status == "active"
+        if payload.status == "active" and user.approved_at is None:
+            user.approved_by = admin_user.id
+            user.approved_at = datetime.now(UTC)
+    elif payload.is_active is not None:
         user.is_active = payload.is_active
+        user.status = "active" if payload.is_active else "disabled"
+        if payload.is_active and user.approved_at is None:
+            user.approved_by = admin_user.id
+            user.approved_at = datetime.now(UTC)
+    for field_name in (
+        "quota_max_documents",
+        "quota_max_storage_mb",
+        "quota_daily_chat_messages",
+        "quota_daily_image_analyses",
+        "quota_daily_research_jobs",
+    ):
+        val = getattr(payload, field_name)
+        if val is not None:
+            setattr(user, field_name, val)
 
     db.add(
         AuditLog(
@@ -192,6 +259,127 @@ async def update_user(
             resource_type="user",
             resource_id=str(user.id),
             details=payload.model_dump(exclude_none=True),
+        )
+    )
+    await db.commit()
+    await db.refresh(user)
+    return UserOut.model_validate(user)
+
+
+def _apply_approval_to_user(
+    user: User,
+    admin_user: User,
+    *,
+    role: RoleType,
+    department: str | None,
+    quotas: AdminUserApproveRequest | None = None,
+) -> None:
+    user.status = "active"
+    user.is_active = True
+    user.role = role
+    if department:
+        user.department = department.strip()
+    elif user.requested_department:
+        user.department = user.requested_department
+    user.approved_by = admin_user.id
+    user.approved_at = datetime.now(UTC)
+    if quotas is not None:
+        for field_name in (
+            "quota_max_documents",
+            "quota_max_storage_mb",
+            "quota_daily_chat_messages",
+            "quota_daily_image_analyses",
+            "quota_daily_research_jobs",
+        ):
+            val = getattr(quotas, field_name)
+            if val is not None:
+                setattr(user, field_name, val)
+
+
+@router.post("/users/{user_id}/approve", response_model=UserOut, dependencies=[admin_only])
+async def approve_user(
+    user_id: uuid.UUID,
+    payload: AdminUserApproveRequest,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(require_roles("admin")),
+) -> UserOut:
+    """Approve a pending user account with assigned role, department, and quotas."""
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None:
+        raise NotFoundError("User not found")
+
+    _apply_approval_to_user(
+        user,
+        admin_user,
+        role=payload.role,
+        department=payload.department,
+        quotas=payload,
+    )
+    db.add(
+        AuditLog(
+            user_id=admin_user.id,
+            action="admin.user.approve",
+            resource_type="user",
+            resource_id=str(user.id),
+            details={"email": user.email, "role": user.role, "department": user.department},
+        )
+    )
+    await db.commit()
+    await db.refresh(user)
+    return UserOut.model_validate(user)
+
+
+@router.post("/users/bulk-approve", response_model=list[UserOut], dependencies=[admin_only])
+async def bulk_approve_users(
+    payload: BulkApproveRequest,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(require_roles("admin")),
+) -> list[UserOut]:
+    """Approve multiple pending user accounts in one action."""
+    res = await db.execute(select(User).where(User.id.in_(payload.user_ids)))
+    users = list(res.scalars().all())
+    for user in users:
+        _apply_approval_to_user(
+            user,
+            admin_user,
+            role=payload.role,
+            department=payload.department,
+        )
+        db.add(
+            AuditLog(
+                user_id=admin_user.id,
+                action="admin.user.approve",
+                resource_type="user",
+                resource_id=str(user.id),
+                details={"email": user.email, "role": user.role, "bulk": True},
+            )
+        )
+    await db.commit()
+    for user in users:
+        await db.refresh(user)
+    return [UserOut.model_validate(u) for u in users]
+
+
+@router.post("/users/{user_id}/reject", response_model=UserOut, dependencies=[admin_only])
+async def reject_user(
+    user_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(require_roles("admin")),
+) -> UserOut:
+    """Reject and disable a pending user account."""
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None:
+        raise NotFoundError("User not found")
+
+    user.status = "disabled"
+    user.is_active = False
+    db.add(
+        AuditLog(
+            user_id=admin_user.id,
+            action="admin.user.reject",
+            resource_type="user",
+            resource_id=str(user.id),
+            details={"email": user.email},
         )
     )
     await db.commit()

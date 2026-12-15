@@ -1,5 +1,14 @@
 import { useAuthStore } from "@/store/auth";
-import type { ApiErrorPayload, AuthResponse, TokenResponse, User } from "@/types/api";
+import type {
+  ApiErrorPayload,
+  AuthResponse,
+  QuotaSummary,
+  RegisterPendingResponse,
+  TokenResponse,
+  User,
+  UserRole,
+  UserStatus,
+} from "@/types/api";
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ||
@@ -110,9 +119,12 @@ export async function apiFetch<T>(
 
 export const authApi = {
   config: () =>
-    apiFetch<{ registration_enabled: boolean }>("/auth/config", {
-      skipAuth: true,
-    }),
+    apiFetch<{ registration_enabled: boolean; registration_mode?: "invite" | "approval" | "open" }>(
+      "/auth/config",
+      {
+        skipAuth: true,
+      }
+    ),
   login: (email: string, password: string) =>
     apiFetch<AuthResponse>("/auth/login", {
       method: "POST",
@@ -124,13 +136,16 @@ export const authApi = {
     name: string;
     password: string;
     department: string;
+    terms_accepted?: boolean;
+    website?: string;
   }) =>
-    apiFetch<AuthResponse>("/auth/register", {
+    apiFetch<AuthResponse | RegisterPendingResponse>("/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
       skipAuth: true,
     }),
   me: () => apiFetch<User>("/auth/me"),
+  quotas: () => apiFetch<QuotaSummary>("/users/me/quotas"),
   logout: (refreshToken: string | null) =>
     apiFetch<{ message: string }>("/auth/logout", {
       method: "POST",
@@ -144,6 +159,36 @@ export const authApi = {
     apiFetch<User>("/users/me", {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+};
+
+export const adminUsersApi = {
+  list: (statusFilter?: UserStatus) =>
+    apiFetch<User[]>(statusFilter ? `/admin/users?status=${statusFilter}` : "/admin/users"),
+  approve: (
+    userId: string,
+    payload: {
+      role: UserRole;
+      department?: string;
+      quota_max_documents?: number;
+      quota_max_storage_mb?: number;
+      quota_daily_chat_messages?: number;
+      quota_daily_image_analyses?: number;
+      quota_daily_research_jobs?: number;
+    }
+  ) =>
+    apiFetch<User>(`/admin/users/${userId}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  bulkApprove: (userIds: string[], role: UserRole = "employee") =>
+    apiFetch<User[]>("/admin/users/bulk-approve", {
+      method: "POST",
+      body: JSON.stringify({ user_ids: userIds, role }),
+    }),
+  reject: (userId: string) =>
+    apiFetch<User>(`/admin/users/${userId}/reject`, {
+      method: "POST",
     }),
 };
 

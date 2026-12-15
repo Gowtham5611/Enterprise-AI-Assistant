@@ -23,6 +23,9 @@ async def run_agent(
     db: AsyncSession = Depends(get_db),
 ) -> AgentRunOut | StreamingResponse:
     """Execute the multi-agent LangGraph workflow (JSON or SSE stream)."""
+    from app.services.quotas import enforce_research_quota
+
+    await enforce_research_quota(db, current_user)
     if payload.stream:
         from app.services.agents.graph import stream_agent_run
 

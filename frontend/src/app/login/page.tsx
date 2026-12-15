@@ -27,6 +27,7 @@ export default function LoginPage() {
   const [sessionNotice, setSessionNotice] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [registrationEnabled, setRegistrationEnabled] = React.useState<boolean | null>(null);
+  const [pendingNotice, setPendingNotice] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (typeof window !== "undefined") {
@@ -34,12 +35,17 @@ export default function LoginPage() {
       if (params.get("reason") === "expired") {
         setSessionNotice("Session expired, please sign in again.");
       }
+      if (params.get("reason") === "pending") {
+        setPendingNotice("Request submitted. Your account is awaiting administrator approval.");
+      }
     }
     let active = true;
     authApi
       .config()
       .then((cfg) => {
-        if (active) setRegistrationEnabled(Boolean(cfg.registration_enabled));
+        if (!active) return;
+        const mode = cfg.registration_mode ?? (cfg.registration_enabled ? "open" : "invite");
+        setRegistrationEnabled(mode !== "invite");
       })
       .catch(() => {
         if (active) setRegistrationEnabled(false);
@@ -52,6 +58,7 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setPendingNotice(null);
     setLoading(true);
     try {
       const res = await authApi.login(email, password);
@@ -67,10 +74,15 @@ export default function LoginPage() {
         next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
       router.push(safeTarget);
     } catch (err) {
-      const msg =
-        err instanceof ApiClientError ? err.message : "Invalid email or password";
-      setErrorMsg(msg);
-      toast.error(msg);
+      if (err instanceof ApiClientError && err.code === "ACCOUNT_PENDING") {
+        setPendingNotice(err.message);
+        toast.info(err.message);
+      } else {
+        const msg =
+          err instanceof ApiClientError ? err.message : "Invalid email or password";
+        setErrorMsg(msg);
+        toast.error(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -96,6 +108,16 @@ export default function LoginPage() {
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{sessionNotice}</span>
+            </div>
+          )}
+
+          {pendingNotice && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/10 px-3 py-2.5 text-xs font-medium text-foreground"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <span>{pendingNotice}</span>
             </div>
           )}
 

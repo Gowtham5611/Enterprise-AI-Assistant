@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogOut, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
+import { Progress } from "@/components/ui/progress";
 import { StatusChip } from "@/components/ui/status-chip";
 import { ApiClientError, authApi } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
@@ -26,6 +27,11 @@ export default function SettingsPage() {
   const [name, setName] = React.useState(user?.name ?? "");
   const [department, setDepartment] = React.useState(user?.department ?? "");
   const [saving, setSaving] = React.useState(false);
+  const quotasQuery = useQuery({
+    queryKey: ["my-quotas"],
+    queryFn: () => authApi.quotas(),
+    retry: false,
+  });
 
   React.useEffect(() => {
     if (user) {
@@ -140,6 +146,63 @@ export default function SettingsPage() {
                 <Moon className="h-3.5 w-3.5" aria-hidden="true" />
                 Dark
               </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Usage &amp; Quotas</CardTitle>
+              <CardDescription>
+                Personal limits protect shared provider capacity across workspace teams.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {quotasQuery.data ? (
+                [
+                  {
+                    label: "Documents",
+                    used: quotasQuery.data.usage.documents_used,
+                    max: quotasQuery.data.limits.max_documents,
+                    unit: "files",
+                  },
+                  {
+                    label: "Storage",
+                    used: quotasQuery.data.usage.storage_mb_used,
+                    max: quotasQuery.data.limits.max_storage_mb,
+                    unit: "MB",
+                  },
+                  {
+                    label: "Chat messages today",
+                    used: quotasQuery.data.usage.chat_messages_today,
+                    max: quotasQuery.data.limits.daily_chat_messages,
+                    unit: "/day",
+                  },
+                  {
+                    label: "Image analyses today",
+                    used: quotasQuery.data.usage.image_analyses_today,
+                    max: quotasQuery.data.limits.daily_image_analyses,
+                    unit: "/day",
+                  },
+                  {
+                    label: "Research jobs today",
+                    used: quotasQuery.data.usage.research_jobs_today,
+                    max: quotasQuery.data.limits.daily_research_jobs,
+                    unit: "/day",
+                  },
+                ].map((m) => (
+                  <div key={m.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-foreground">{m.label}</span>
+                      <span className="tabular-nums text-muted-foreground">
+                        {m.used} / {m.max} {m.unit}
+                      </span>
+                    </div>
+                    <Progress value={Math.min(100, Math.round((m.used / Math.max(1, m.max)) * 100))} />
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-muted-foreground">Loading usage meters...</p>
+              )}
             </CardContent>
           </Card>
 

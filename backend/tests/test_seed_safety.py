@@ -172,9 +172,21 @@ async def test_registration_disabled_in_aws_mode_and_admin_can_create_users(
     monkeypatch.setenv("DEPLOY_MODE", "aws")
     get_settings.cache_clear()
     try:
+        cfg_default = await client.get("/api/v1/auth/config")
+        assert cfg_default.status_code == 200
+        assert cfg_default.json() == {
+            "registration_enabled": True,
+            "registration_mode": "approval",
+        }
+
+        monkeypatch.setenv("REGISTRATION_ENABLED", "false")
+        get_settings.cache_clear()
         cfg_res = await client.get("/api/v1/auth/config")
         assert cfg_res.status_code == 200
-        assert cfg_res.json() == {"registration_enabled": False}
+        assert cfg_res.json() == {
+            "registration_enabled": False,
+            "registration_mode": "invite",
+        }
 
         reg_res = await client.post(
             "/api/v1/auth/register",

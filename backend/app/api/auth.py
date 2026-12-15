@@ -4,12 +4,19 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.errors import ConflictError, ForbiddenError, RateLimitError, UnauthorizedError
-from app.core.rate_limit import get_client_ip
+from app.core.errors import (
+    AppError,
+    ConflictError,
+    ForbiddenError,
+    RateLimitError,
+    UnauthorizedError,
+)
+from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.security import (
     clear_login_failures,
     create_access_token,
@@ -33,6 +40,7 @@ from app.schemas.auth import (
     LoginRequest,
     LogoutRequest,
     RefreshRequest,
+    RegisterPendingResponse,
     RegisterRequest,
     TokenResponse,
     UserOut,
@@ -59,14 +67,19 @@ async def _issue_tokens(user: User, redis_client: Any) -> TokenResponse:
 
 
 @router.get("/config")
-async def auth_config() -> dict[str, bool]:
+async def auth_config() -> dict[str, object]:
     """Return public authentication capability flags for the UI."""
-    return {"registration_enabled": get_settings().registration_is_enabled}
+    settings = get_settings()
+    mode = settings.effective_registration_mode
+    return {
+        "registration_enabled": mode != "invite",
+        "registration_mode": mode,
+    }
 
 
 @router.post(
     "/register",
-    response_model=AuthResponse,
+    response_model=None,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit_ip)],
 )
@@ -75,25 +88,86 @@ async def register(
     request: Request,
     db: AsyncSession = Depends(get_db),
     redis_client: Any = Depends(get_redis),
-) -> AuthResponse:
-    """Register a new employee account (disabled by default in AWS mode)."""
-    if not get_settings().registration_is_enabled:
+) -> AuthResponse | JSONResponse:
+    """Register a new employee request (invite / approval / open depending on mode)."""
+    settings = get_settings()
+    mode = settings.effective_registration_mode
+    if mode == "invite":
         raise ForbiddenError(
             "Public self-registration is disabled; contact an administrator for an account."
         )
-    validate_password_policy(payload.password)
+
+    client_ip = get_client_ip(request)
     email_norm = payload.email.strip().lower()
-    existing = await db.execute(select(User).where(User.email == email_norm))
-    if existing.scalar_one_or_none() is not None:
-        raise ConflictError("An account with this email already exists")
+    await check_rate_limit(
+        redis_client,
+        f"register:ip:{client_ip}",
+        limit=settings.REGISTER_IP_RATE_LIMIT_PER_HOUR,
+        window_seconds=3600,
+    )
+    await check_rate_limit(
+        redis_client,
+        f"register:email:{email_norm}",
+        limit=settings.REGISTER_EMAIL_RATE_LIMIT_PER_HOUR,
+        window_seconds=3600,
+    )
+
+    if not payload.terms_accepted:
+        raise AppError(
+            "You must accept the terms of service and privacy notice to continue.",
+            code="TERMS_NOT_ACCEPTED",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Honeypot bot trap: pretend request succeeded without storing anything
+    if payload.website.strip():
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content=RegisterPendingResponse().model_dump(),
+        )
+
+    domain = email_norm.rsplit("@", 1)[-1].lower() if "@" in email_norm else ""
+    allowed_domains = {d.strip().lower() for d in settings.ALLOWED_SIGNUP_DOMAINS if d.strip()}
+    if allowed_domains and domain not in allowed_domains:
+        raise ForbiddenError(
+            "Sign-up is restricted to approved organization email domains."
+        )
+
+    validate_password_policy(payload.password)
+
+    existing = (await db.execute(select(User).where(User.email == email_norm))).scalar_one_or_none()
+    if existing is not None:
+        if mode == "open":
+            raise ConflictError("An account with this email already exists")
+        db.add(
+            AuditLog(
+                user_id=existing.id,
+                action="auth.register.duplicate_suppressed",
+                resource_type="user",
+                resource_id=str(existing.id),
+                details={"mode": mode},
+                ip_address=client_ip,
+            )
+        )
+        await db.commit()
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content=RegisterPendingResponse().model_dump(),
+        )
+
+    auto_domains = {d.strip().lower() for d in settings.AUTO_APPROVE_DOMAINS if d.strip()}
+    auto_approved = mode == "open" or (bool(domain) and domain in auto_domains)
+    dept_clean = payload.department.strip()
 
     user = User(
         email=email_norm,
         name=payload.name.strip(),
         hashed_password=hash_password(payload.password),
         role="employee",
-        department=payload.department.strip(),
-        is_active=True,
+        department=dept_clean,
+        requested_department=dept_clean,
+        status="active" if auto_approved else "pending",
+        is_active=auto_approved,
     )
     db.add(user)
     await db.flush()
@@ -101,18 +175,24 @@ async def register(
     db.add(
         AuditLog(
             user_id=user.id,
-            action="auth.register",
+            action="auth.register" if auto_approved else "auth.register_request",
             resource_type="user",
             resource_id=str(user.id),
-            details={"email": user.email, "department": user.department},
-            ip_address=get_client_ip(request),
+            details={"department": dept_clean, "status": user.status, "mode": mode},
+            ip_address=client_ip,
         )
     )
     await db.commit()
     await db.refresh(user)
 
-    tokens = await _issue_tokens(user, redis_client)
-    return AuthResponse(tokens=tokens, user=UserOut.model_validate(user))
+    if auto_approved:
+        tokens = await _issue_tokens(user, redis_client)
+        return AuthResponse(tokens=tokens, user=UserOut.model_validate(user))
+
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content=RegisterPendingResponse().model_dump(),
+    )
 
 
 @router.post(
@@ -137,7 +217,12 @@ async def login(
     if user is None or not verify_password(payload.password, user.hashed_password):
         await record_login_failure(redis_client, email_norm)
         raise UnauthorizedError("Invalid email or password")
-    if not user.is_active:
+    if getattr(user, "status", "active") == "pending":
+        raise ForbiddenError(
+            "Your account is awaiting administrator approval.",
+            code="ACCOUNT_PENDING",
+        )
+    if not user.is_active or getattr(user, "status", "active") == "disabled":
         raise UnauthorizedError("Account is deactivated")
 
     await clear_login_failures(redis_client, email_norm)

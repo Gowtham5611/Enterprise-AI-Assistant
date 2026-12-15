@@ -34,6 +34,9 @@ async def chat_stream(
     redis_client: Any = Depends(get_redis),
 ) -> StreamingResponse:
     """Stream an AI answer with citations over Server-Sent Events (SSE)."""
+    from app.services.quotas import enforce_chat_quota
+
+    await enforce_chat_quota(db, current_user)
     conversation: Conversation | None = None
     if payload.conversation_id:
         res = await db.execute(

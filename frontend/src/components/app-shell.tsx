@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { authApi } from "@/lib/api";
+import { apiFetch, authApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/store/auth";
 import { Avatar } from "@/components/ui/avatar";
@@ -73,6 +73,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [paletteOpen, setPaletteOpen] = React.useState(false);
 
   const isAdmin = user?.role === "admin";
+  const pendingQuery = useQuery({
+    queryKey: ["admin-pending-count"],
+    enabled: Boolean(isAdmin),
+    queryFn: () => apiFetch<{ pending_users_count?: number }>("/admin/overview"),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const pendingCount = pendingQuery.data?.pending_users_count ?? 0;
+
   const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
   const mainItems = visibleItems.filter((i) => !i.adminOnly);
   const adminItems = visibleItems.filter((i) => i.adminOnly);
@@ -164,7 +173,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {!isCollapsed && <span className="truncate">{item.label}</span>}
+                {!isCollapsed && (
+                  <span className="flex flex-1 items-center justify-between gap-2 truncate">
+                    <span className="truncate">{item.label}</span>
+                    {item.href === "/admin/users" && pendingCount > 0 && (
+                      <span
+                        aria-label={`${pendingCount} pending requests`}
+                        className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                      >
+                        {pendingCount}
+                      </span>
+                    )}
+                  </span>
+                )}
               </Link>
             );
           })}

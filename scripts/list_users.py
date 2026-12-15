@@ -30,7 +30,7 @@ async def fetch_users_summary() -> list[dict[str, Any]]:
     session_factory = get_session_factory()
     async with session_factory() as db:
         res = await db.execute(
-            select(User.email, User.role, User.is_active, User.created_at).order_by(
+            select(User.email, User.role, User.status, User.is_active, User.created_at).order_by(
                 User.created_at.asc()
             )
         )
@@ -39,6 +39,7 @@ async def fetch_users_summary() -> list[dict[str, Any]]:
             {
                 "email": str(row.email),
                 "role": str(row.role),
+                "status": str(getattr(row, "status", "active")),
                 "is_active": bool(row.is_active),
                 "created_at": row.created_at.isoformat() if row.created_at else "",
             }
@@ -48,13 +49,14 @@ async def fetch_users_summary() -> list[dict[str, Any]]:
 
 def format_users_table(users: list[dict[str, Any]]) -> str:
     """Render user rows cleanly as an ASCII table without sensitive fields."""
-    header = f"{'Email':<36} | {'Role':<10} | {'Active':<6} | Created"
-    sep = "-" * 84
+    header = f"{'Email':<36} | {'Role':<10} | {'Status':<10} | {'Active':<6} | Created"
+    sep = "-" * 96
     lines = [header, sep]
     for u in users:
         lines.append(
             f"{str(u.get('email', '')):<36} | "
             f"{str(u.get('role', '')):<10} | "
+            f"{str(u.get('status', 'active')):<10} | "
             f"{str(bool(u.get('is_active', False))):<6} | "
             f"{str(u.get('created_at', ''))}"
         )

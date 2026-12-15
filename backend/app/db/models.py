@@ -35,6 +35,15 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column(String(512), nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="employee")
     department: Mapped[str] = mapped_column(String(128), nullable=False, default="General")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
+    requested_department: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    quota_max_documents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quota_max_storage_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quota_daily_chat_messages: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quota_daily_image_analyses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quota_daily_research_jobs: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     preferences: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
@@ -120,6 +129,7 @@ class Conversation(Base):
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False, default="New Chat")
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answer_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="ground_only")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -145,6 +155,8 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     citations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    verification_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     debug_info: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

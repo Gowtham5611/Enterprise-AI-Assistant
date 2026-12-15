@@ -77,7 +77,29 @@ class Settings(BaseSettings):
     INGEST_MAX_CONTINUATIONS: int = 20
     INGEST_CONTINUATION_DELAY_SECONDS: int = 60
     INGEST_SAFETY_MARGIN_SECONDS: int = 45
+    REGISTRATION_MODE: Literal["invite", "approval", "open"] | None = None
     REGISTRATION_ENABLED: bool | None = None
+    ALLOWED_SIGNUP_DOMAINS: list[str] = []
+    AUTO_APPROVE_DOMAINS: list[str] = []
+    REGISTER_IP_RATE_LIMIT_PER_HOUR: int = 10
+    REGISTER_EMAIL_RATE_LIMIT_PER_HOUR: int = 5
+    DEFAULT_QUOTA_MAX_DOCUMENTS: int = 10
+    DEFAULT_QUOTA_MAX_STORAGE_MB: int = 50
+    DEFAULT_QUOTA_DAILY_CHAT_MESSAGES: int = 100
+    DEFAULT_QUOTA_DAILY_IMAGE_ANALYSES: int = 20
+    DEFAULT_QUOTA_DAILY_RESEARCH_JOBS: int = 5
+    VISION_PROVIDER: Literal["auto", "gemini", "groq", "mock"] = "auto"
+    GEMINI_VISION_MODEL: str = ""
+    GROQ_VISION_MODEL: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    VISION_RPM_BUDGET: int = 8
+    VISION_TPM_BUDGET: int = 24000
+    LLM_RPM_BUDGET: int = 15
+    LLM_TPM_BUDGET: int = 60000
+    MAX_VISION_ITEMS_PER_DOC: int = 30
+    MAX_IMAGE_PIXELS: int = 25_000_000
+    IMAGE_UPLOAD_MAX_SIZE_MB: int = 10
+    CHAT_ATTACHMENT_MAX_COUNT: int = 3
+    CHAT_ATTACHMENT_MAX_SIZE_MB: int = 5
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
     GROQ_API_KEY: str = ""
@@ -163,11 +185,24 @@ class Settings(BaseSettings):
         return self.GEMINI_CHAT_MODEL or self.GEMINI_MODEL
 
     @property
-    def registration_is_enabled(self) -> bool:
-        """Public self-registration is enabled locally by default and disabled in AWS mode."""
+    def active_gemini_vision_model(self) -> str:
+        return self.GEMINI_VISION_MODEL or self.GEMINI_HELPER_MODEL or self.GEMINI_MODEL
+
+    @property
+    def effective_registration_mode(self) -> Literal["invite", "approval", "open"]:
+        """Resolve signup mode from REGISTRATION_MODE, alias, and deploy mode."""
+        if self.REGISTRATION_MODE is not None:
+            return self.REGISTRATION_MODE
         if self.REGISTRATION_ENABLED is not None:
-            return bool(self.REGISTRATION_ENABLED)
-        return not self.is_aws_mode
+            if not self.REGISTRATION_ENABLED:
+                return "invite"
+            return "approval" if self.is_aws_mode else "open"
+        return "approval" if self.is_aws_mode else "open"
+
+    @property
+    def registration_is_enabled(self) -> bool:
+        """Public signup route/UI active whenever REGISTRATION_MODE != invite."""
+        return self.effective_registration_mode != "invite"
 
 
 @lru_cache

@@ -14,17 +14,38 @@ from app.core.errors import AppError, UnauthorizedError
 
 _password_hasher = PasswordHasher()
 
+COMMON_PASSWORDS: frozenset[str] = frozenset(
+    {
+        "1234567890",
+        "123456789a",
+        "admin12345",
+        "changeme12",
+        "changeme123",
+        "company123",
+        "enterprise1",
+        "letmein123",
+        "password12",
+        "password123",
+        "password1234",
+        "qwerty1234",
+        "welcome123",
+    }
+)
+
 
 def validate_password_policy(password: str) -> None:
-    """Enforce password complexity: >= 8 chars, upper, lower, and digit."""
-    if len(password) < 8:
-        raise AppError("Password must be at least 8 characters long", code="WEAK_PASSWORD")
+    """Enforce password complexity: >= 10 chars, upper, lower, digit, not common."""
+    if len(password) < 10:
+        raise AppError("Password must be at least 10 characters long", code="WEAK_PASSWORD")
     if not re.search(r"[A-Z]", password):
         raise AppError("Password must contain an uppercase letter", code="WEAK_PASSWORD")
     if not re.search(r"[a-z]", password):
         raise AppError("Password must contain a lowercase letter", code="WEAK_PASSWORD")
     if not re.search(r"\d", password):
         raise AppError("Password must contain a digit", code="WEAK_PASSWORD")
+    normalized = password.strip().lower()
+    if normalized in COMMON_PASSWORDS:
+        raise AppError("Password is too common; choose a stronger passphrase", code="WEAK_PASSWORD")
 
 
 def hash_password(password: str) -> str:

@@ -29,6 +29,7 @@ from app.schemas.document import (
 )
 from app.services import storage
 from app.services.permissions import apply_document_access_filter, can_access_document
+from app.services.quotas import enforce_document_quota
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 logger = get_logger(__name__)
@@ -175,8 +176,8 @@ async def upload_documents(
     role_list = [r.strip() for r in allowed_roles.split(",") if r.strip()]
     target_dept = (department or current_user.department).strip()
 
-    created_docs: list[Document] = []
-    docs_to_enqueue: list[Document] = []
+    data_items: list[tuple[UploadFile, str, str, bytes]] = []
+    total_incoming = 0
     for upload in files:
         safe_name = sanitize_filename(upload.filename or "file.txt")
         ext = Path(safe_name).suffix.lower()
@@ -196,9 +197,20 @@ async def upload_documents(
                 code="FILE_TOO_LARGE",
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             )
-
         validate_file_magic_and_safety(data, ext, safe_name)
+        total_incoming += len(data)
+        data_items.append((upload, safe_name, ext, data))
 
+    await enforce_document_quota(
+        db,
+        current_user,
+        incoming_files=len(data_items),
+        incoming_bytes=total_incoming,
+    )
+
+    created_docs: list[Document] = []
+    docs_to_enqueue: list[Document] = []
+    for upload, safe_name, _ext, data in data_items:
         import hashlib
 
         content_hash = hashlib.sha256(data).hexdigest()
@@ -349,18 +361,12 @@ async def create_presigned_upload_url(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
         )
 
-    if settings.is_aws_mode:
-        user_count = (
-            await db.execute(
-                select(func.count(Document.id)).where(Document.owner_id == current_user.id)
-            )
-        ).scalar_one()
-        if int(user_count or 0) >= settings.MAX_DOCS_PER_USER_CLOUD:
-            raise AppError(
-                f"Per-user document cap ({settings.MAX_DOCS_PER_USER_CLOUD}) reached",
-                code="DOCUMENT_CAP_EXCEEDED",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
+    await enforce_document_quota(
+        db,
+        current_user,
+        incoming_files=1,
+        incoming_bytes=payload.size_bytes,
+    )
 
     storage_backend = get_storage_backend()
     doc_id = uuid.uuid4()

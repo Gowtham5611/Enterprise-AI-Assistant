@@ -49,9 +49,14 @@ class UnauthorizedError(AppError):
 class ForbiddenError(AppError):
     """Raised when the authenticated user lacks permission."""
 
-    def __init__(self, message: str = "Permission denied", details: Any = None) -> None:
+    def __init__(
+        self,
+        message: str = "Permission denied",
+        details: Any = None,
+        code: str = "FORBIDDEN",
+    ) -> None:
         super().__init__(
-            message, code="FORBIDDEN", status_code=status.HTTP_403_FORBIDDEN, details=details
+            message, code=code, status_code=status.HTTP_403_FORBIDDEN, details=details
         )
 
 

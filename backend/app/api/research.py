@@ -22,6 +22,9 @@ async def _run_research_action(
     current_user: User,
     db: AsyncSession,
 ) -> AgentRunOut | StreamingResponse:
+    from app.services.quotas import enforce_research_quota
+
+    await enforce_research_quota(db, current_user)
     topic = payload.topic or "the selected documents"
     task = f"{action_label}: {topic}"
     if payload.stream:

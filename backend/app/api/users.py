@@ -7,6 +7,7 @@ from app.db.models import User
 from app.deps import get_current_user, get_db, rate_limit_user
 from app.schemas.auth import UserOut
 from app.schemas.user import UserUpdateMe
+from app.services.quotas import get_user_quota_summary
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -15,6 +16,16 @@ router = APIRouter(prefix="/users", tags=["users"])
 async def get_profile(current_user: User = Depends(get_current_user)) -> UserOut:
     """Get current user's profile."""
     return UserOut.model_validate(current_user)
+
+
+@router.get("/me/quotas")
+async def get_my_quotas(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Return current user's effective usage limits and live consumption meters."""
+    summary = await get_user_quota_summary(db, current_user)
+    return summary.to_dict()
 
 
 @router.patch("/me", response_model=UserOut, dependencies=[Depends(rate_limit_user)])
