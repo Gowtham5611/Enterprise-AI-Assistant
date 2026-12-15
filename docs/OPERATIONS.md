@@ -25,8 +25,10 @@ Operational runbook covering observability, alarms, DLQ recovery, lifecycle mana
 ## 3. S3 Object Lifecycle & Limits
 
 - Uploads under `uploads/` and generated reports under `reports/` automatically expire after **30 days**.
+- Ephemeral chat image attachments under `uploads/chat/` expire after **1 day**.
+- Derived page previews and cropped visual thumbnails under `derived/` expire after **90 days**.
 - Incomplete multipart uploads abort after **1 day**.
-- Direct pre-signed PUT URLs enforce extension validation (`.pdf`, `.docx`, `.xlsx`, `.txt`), a `10 MB` file cap in cloud mode, and a `50`-document per-user quota.
+- Direct pre-signed PUT URLs enforce extension validation (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`), a `10 MB` document cap (`5 MB` per chat image attachment) in cloud mode, and per-user document/storage quotas.
 
 ## 4. Resource Policy Check (`scripts/resource_policy_check.py`)
 
@@ -63,4 +65,5 @@ Deployments use S3 native locking (`use_lockfile = true`) and CI concurrency ser
   - `GEMINI_EMBED_BATCH_SIZE` (default `32` chunks per batched `embed_content` call)
 - **Retry Hints & Incremental Persistence**: HTTP `429` responses honor `RetryInfo.retryDelay` (plus jitter) and persist every embedded batch to Qdrant immediately (`text_hash` + deterministic `uuid5` IDs). Retries and continuations skip already-stored points and identical owner chunks.
 - **SQS Continuations**: When remaining Lambda execution time drops below `INGEST_SAFETY_MARGIN_SECONDS` (default `45`), the ingest worker enqueues a delayed continuation message (`INGEST_CONTINUATION_DELAY_SECONDS=60`, up to `INGEST_MAX_CONTINUATIONS=20`) and deletes the current message so DLQ `maxReceiveCount=3` is not consumed.
-- **Public Registration Guard**: In `DEPLOY_MODE=aws`, `REGISTRATION_ENABLED` defaults to `false` to protect shared embedding and LLM rate limits; administrators provision accounts from `/admin/users` or CLI scripts (`scripts/seed_admin.py`, `scripts/seed_viewer.py`).
+- **Vision Rate Limits & Media Layer**: Image/PDF visual extraction calls are governed by `VISION_RPM_BUDGET` (default `8` requests/minute) and `VISION_TPM_BUDGET` (default `24000` tokens/minute) through `ProviderRateLimiter` (`MAX_VISION_ITEMS_PER_DOC=30` per document). Binary arm64 dependencies (`pymupdf`, `pillow`, `zxing-cpp`) are packaged in a dedicated `media_layer.zip` (`aws_lambda_layer_version.media`) attached to the API and ingest worker Lambdas to respect S3 layer and unpacked deployment ceilings.
+- **Public Registration Guard**: In `DEPLOY_MODE=aws`, `REGISTRATION_MODE` defaults to `approval` (`pending` accounts require administrator approval in `/admin/users`) to protect shared embedding, vision, and LLM rate limits.

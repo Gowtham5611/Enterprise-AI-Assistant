@@ -12,7 +12,7 @@ resource "aws_cloudfront_origin_access_control" "site_oac" {
 
 resource "aws_cloudfront_response_headers_policy" "security_headers" {
   name    = "${local.name_prefix}-security-headers"
-  comment = "HSTS, nosniff, X-Frame-Options DENY, Referrer-Policy"
+  comment = "HSTS, nosniff, X-Frame-Options DENY, Referrer-Policy, CSP, Permissions-Policy"
 
   security_headers_config {
     strict_transport_security {
@@ -34,6 +34,19 @@ resource "aws_cloudfront_response_headers_policy" "security_headers" {
     referrer_policy {
       referrer_policy = "strict-origin-when-cross-origin"
       override        = true
+    }
+
+    content_security_policy {
+      content_security_policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.s3.${var.aws_region}.amazonaws.com https://*.s3.amazonaws.com; font-src 'self' data:; connect-src 'self' https://*.s3.${var.aws_region}.amazonaws.com https://*.s3.amazonaws.com; frame-src 'self' blob:; media-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+      override                = true
+    }
+  }
+
+  custom_headers_config {
+    items {
+      header   = "Permissions-Policy"
+      value    = "camera=(self), microphone=(), geolocation=()"
+      override = true
     }
   }
 }

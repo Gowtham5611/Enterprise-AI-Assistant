@@ -64,6 +64,32 @@ resource "aws_s3_bucket_lifecycle_configuration" "app" {
   }
 
   rule {
+    id     = "expire-chat-attachments-after-1-day"
+    status = "Enabled"
+
+    filter {
+      prefix = "uploads/chat/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
+
+  rule {
+    id     = "expire-derived-after-90-days"
+    status = "Enabled"
+
+    filter {
+      prefix = "derived/"
+    }
+
+    expiration {
+      days = 90
+    }
+  }
+
+  rule {
     id     = "abort-incomplete-multipart-1-day"
     status = "Enabled"
 

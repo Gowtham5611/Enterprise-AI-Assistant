@@ -1,25 +1,31 @@
 locals {
   lambda_builds_dir = var.lambda_builds_dir != "" ? var.lambda_builds_dir : "${path.module}/builds"
   common_lambda_env = {
-    DEPLOY_MODE              = "aws"
-    ENVIRONMENT              = "production"
-    STORAGE_BACKEND          = "s3"
-    QUEUE_BACKEND            = "sqs"
-    CACHE_BACKEND            = "dynamodb"
-    SECRETS_BACKEND          = "ssm"
-    OCR_BACKEND              = "local"
-    ALLOW_LOCAL_FALLBACKS    = "false"
-    LLM_BACKEND              = var.llm_backend
-    EMBEDDING_BACKEND        = var.embedding_backend
-    SSM_PREFIX               = var.ssm_prefix
-    S3_BUCKET                = aws_s3_bucket.app.id
-    SQS_QUEUE_URL            = aws_sqs_queue.ingest.url
-    SQS_REPORT_QUEUE_URL     = aws_sqs_queue.report.url
-    DYNAMODB_JOBS_TABLE      = aws_dynamodb_table.jobs.name
-    DYNAMODB_CACHE_TABLE     = aws_dynamodb_table.cache.name
-    DYNAMODB_RATELIMIT_TABLE = aws_dynamodb_table.ratelimit.name
-    CUSTOM_DOMAIN            = var.custom_domain
-    LOG_LEVEL                = "INFO"
+    DEPLOY_MODE                 = "aws"
+    ENVIRONMENT                 = "production"
+    STORAGE_BACKEND             = "s3"
+    QUEUE_BACKEND               = "sqs"
+    CACHE_BACKEND               = "dynamodb"
+    SECRETS_BACKEND             = "ssm"
+    OCR_BACKEND                 = "local"
+    ALLOW_LOCAL_FALLBACKS       = "false"
+    LLM_BACKEND                 = var.llm_backend
+    EMBEDDING_BACKEND           = var.embedding_backend
+    SSM_PREFIX                  = var.ssm_prefix
+    S3_BUCKET                   = aws_s3_bucket.app.id
+    SQS_QUEUE_URL               = aws_sqs_queue.ingest.url
+    SQS_REPORT_QUEUE_URL        = aws_sqs_queue.report.url
+    DYNAMODB_JOBS_TABLE         = aws_dynamodb_table.jobs.name
+    DYNAMODB_CACHE_TABLE        = aws_dynamodb_table.cache.name
+    DYNAMODB_RATELIMIT_TABLE    = aws_dynamodb_table.ratelimit.name
+    CUSTOM_DOMAIN               = var.custom_domain
+    REGISTRATION_MODE           = "approval"
+    MAX_VISION_ITEMS_PER_DOC    = "30"
+    VISION_RPM_BUDGET           = "8"
+    VISION_TPM_BUDGET           = "24000"
+    CHAT_ATTACHMENT_MAX_FILES   = "3"
+    CHAT_ATTACHMENT_MAX_SIZE_MB = "5"
+    LOG_LEVEL                   = "INFO"
   }
 }
 
@@ -29,6 +35,16 @@ resource "aws_lambda_layer_version" "deps" {
   s3_bucket                = var.artifacts_bucket != "" ? var.artifacts_bucket : null
   s3_key                   = var.artifacts_bucket != "" ? "artifacts/deps_layer.zip" : null
   source_code_hash         = try(filebase64sha256("${local.lambda_builds_dir}/deps_layer.zip"), null)
+  compatible_runtimes      = ["python3.11"]
+  compatible_architectures = ["arm64"]
+}
+
+resource "aws_lambda_layer_version" "media" {
+  layer_name               = "${local.name_prefix}-media"
+  filename                 = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/media_layer.zip" : null
+  s3_bucket                = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key                   = var.artifacts_bucket != "" ? "artifacts/media_layer.zip" : null
+  source_code_hash         = try(filebase64sha256("${local.lambda_builds_dir}/media_layer.zip"), null)
   compatible_runtimes      = ["python3.11"]
   compatible_architectures = ["arm64"]
 }
@@ -44,7 +60,7 @@ resource "aws_lambda_function" "api" {
   s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
   s3_key           = var.artifacts_bucket != "" ? "artifacts/api.zip" : null
   source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/api.zip"), null)
-  layers           = [aws_lambda_layer_version.deps.arn]
+  layers           = [aws_lambda_layer_version.deps.arn, aws_lambda_layer_version.media.arn]
   memory_size      = 512
   timeout          = 60
 
@@ -110,7 +126,7 @@ resource "aws_lambda_function" "ingest_worker" {
   s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
   s3_key           = var.artifacts_bucket != "" ? "artifacts/ingest_worker.zip" : null
   source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/ingest_worker.zip"), null)
-  layers           = [aws_lambda_layer_version.deps.arn]
+  layers           = [aws_lambda_layer_version.deps.arn, aws_lambda_layer_version.media.arn]
   memory_size      = 1024
   timeout          = 300
 

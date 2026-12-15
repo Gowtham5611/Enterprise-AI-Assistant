@@ -30,7 +30,7 @@ resource "aws_iam_role_policy" "api_lambda_policy" {
       {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = ["${aws_s3_bucket.app.arn}/uploads/*", "${aws_s3_bucket.app.arn}/reports/*"]
+        Resource = ["${aws_s3_bucket.app.arn}/uploads/*", "${aws_s3_bucket.app.arn}/reports/*", "${aws_s3_bucket.app.arn}/derived/*"]
       },
       {
         Effect   = "Allow"
@@ -79,6 +79,11 @@ resource "aws_iam_role_policy" "ingest_trigger_policy" {
       },
       {
         Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.app.arn}/derived/*"
+      },
+      {
+        Effect   = "Allow"
         Action   = ["sqs:SendMessage"]
         Resource = aws_sqs_queue.ingest.arn
       }
@@ -108,6 +113,11 @@ resource "aws_iam_role_policy" "ingest_worker_policy" {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = "${aws_s3_bucket.app.arn}/uploads/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.app.arn}/derived/*"
       },
       {
         Effect   = "Allow"
@@ -153,6 +163,11 @@ resource "aws_iam_role_policy" "report_worker_policy" {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = "${aws_s3_bucket.app.arn}/uploads/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.app.arn}/derived/*"
       },
       {
         Effect   = "Allow"
