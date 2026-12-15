@@ -77,7 +77,7 @@ async def test_multimodal_pdf_figure_extraction() -> None:
     assert len(figs) == 1
     assert figs[0].chunk_type == "figure"
     assert figs[0].page == 1
-    assert figs[0].image_path == "/api/v1/documents/test-fig-doc/figures/p1_fig1.png"
+    assert figs[0].image_path == "/api/v1/documents/test-fig-doc/pages/1/preview"
     assert figs[0].bbox is not None and len(figs[0].bbox) == 4
 
 

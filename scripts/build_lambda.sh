@@ -54,13 +54,15 @@ find "$WORK_DIR/layer/python" -type f \( -name "*.pyc" -o -name "*.pyo" \) -dele
 echo "[build_lambda] 3/5 Installing arm64 multimodal media wheels into media_layer.zip"
 pip install \
   --quiet \
+  --no-deps \
+  --platform manylinux_2_26_aarch64 \
+  --platform manylinux_2_17_aarch64 \
   --platform manylinux2014_aarch64 \
   --implementation cp \
   --python-version 3.11 \
   --only-binary=:all: \
   --target "$WORK_DIR/media_layer/python" \
-  "pymupdf>=1.24.10,<1.27" \
-  "pillow>=10.4.0" \
+  "pymupdf>=1.24.10,<1.26.1" \
   "zxing-cpp>=2.2.0"
 
 find "$WORK_DIR/media_layer/python" -type d \( -name "__pycache__" -o -name "tests" -o -name "test" \) -prune -exec rm -rf {} +
