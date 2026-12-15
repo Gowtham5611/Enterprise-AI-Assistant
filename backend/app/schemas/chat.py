@@ -7,6 +7,30 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+class ChatAttachmentIn(BaseModel):
+    """Uploaded chat image reference under uploads/chat/<user_id>/."""
+
+    storage_key: str = Field(min_length=5, max_length=1024)
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(default="image/png", max_length=128)
+
+
+class ChatAttachmentUploadUrlRequest(BaseModel):
+    """Request pre-signed PUT or local upload metadata for a chat image attachment."""
+
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(default="image/png", max_length=128)
+    size_bytes: int = Field(gt=0)
+
+
+class ChatAttachmentPromoteRequest(BaseModel):
+    """Promote an uploaded chat image attachment into a workspace knowledge base document."""
+
+    storage_key: str = Field(min_length=5, max_length=1024)
+    filename: str = Field(min_length=1, max_length=255)
+    visibility: Literal["private", "department", "company"] = "private"
+
+
 class ChatRequest(BaseModel):
     """Chat completion request."""
 
@@ -15,6 +39,8 @@ class ChatRequest(BaseModel):
     auto_agent: bool = True
     detail_mode: Literal["concise", "detailed"] = "concise"
     mode: Literal["concise", "detailed"] | None = None
+    answer_mode: Literal["ground_only", "general_knowledge"] | None = None
+    attachments: list[ChatAttachmentIn] = Field(default_factory=list, max_length=3)
 
     @property
     def effective_mode(self) -> Literal["concise", "detailed"]:
@@ -40,6 +66,8 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list[dict[str, Any]] = Field(default_factory=list)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    verification_status: str | None = None
     debug_info: dict[str, Any] | None = None
     tokens: int
     latency_ms: int
@@ -54,6 +82,7 @@ class ConversationOut(BaseModel):
     id: uuid.UUID
     title: str
     summary: str | None = None
+    answer_mode: str = "ground_only"
     created_at: datetime
     updated_at: datetime
 

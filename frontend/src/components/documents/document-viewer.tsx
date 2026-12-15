@@ -1,10 +1,20 @@
 "use client";
 
 import * as React from "react";
-import { ChevronLeft, ChevronRight, Search, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileSpreadsheet,
+  QrCode,
+  Search,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { API_BASE_URL } from "@/lib/api";
+import { API_BASE_URL, apiFetch } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 
 export interface ViewerPage {
@@ -13,6 +23,15 @@ export interface ViewerPage {
   text: string;
 }
 
+const VISUAL_SOURCE_TYPES = new Set([
+  "ocr",
+  "figure",
+  "chart",
+  "table_image",
+  "qr",
+  "attachment",
+]);
+
 export function DocumentViewer({
   documentId,
   filename,
@@ -20,7 +39,10 @@ export function DocumentViewer({
   pageCount = 1,
   initialPage = 1,
   highlightText = "",
+  highlightBbox = null,
+  sourceType,
   extractedPages = [],
+  onShareQr,
 }: {
   documentId: string;
   filename: string;
@@ -28,16 +50,27 @@ export function DocumentViewer({
   pageCount?: number;
   initialPage?: number;
   highlightText?: string;
+  highlightBbox?: number[] | null;
+  sourceType?: string;
   extractedPages?: ViewerPage[];
+  onShareQr?: () => void;
 }) {
   const accessToken = useAuthStore((s) => s.accessToken);
-  const [tab, setTab] = React.useState<"preview" | "extracted">("preview");
+  const preferVisual =
+    Boolean(highlightBbox && highlightBbox.length === 4) ||
+    Boolean(sourceType && VISUAL_SOURCE_TYPES.has(sourceType));
+  const [tab, setTab] = React.useState<"visual" | "preview" | "extracted">(
+    preferVisual ? "visual" : "preview"
+  );
   const numPages = Math.max(1, pageCount || extractedPages.length || 1);
   const [pageNumber, setPageNumber] = React.useState<number>(initialPage);
   const [scale, setScale] = React.useState<number>(1.0);
   const [searchTerm, setSearchTerm] = React.useState<string>(highlightText.slice(0, 60));
   const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
   const [fileError, setFileError] = React.useState<string | null>(null);
+  const [visualUrl, setVisualUrl] = React.useState<string | null>(null);
+  const [visualDims, setVisualDims] = React.useState<{ width: number; height: number } | null>(null);
+  const [visualError, setVisualError] = React.useState<string | null>(null);
 
   const isPdf = filename.toLowerCase().endsWith(".pdf") || mime === "application/pdf";
   const isImage = /\.(png|jpe?g|gif|webp)$/i.test(filename) || mime.startsWith("image/");
@@ -49,10 +82,54 @@ export function DocumentViewer({
   React.useEffect(() => {
     let active = true;
     let objUrl: string | null = null;
+    setVisualError(null);
+    setVisualUrl(null);
+    if (tab !== "visual" || (!isPdf && !isImage)) return;
+
+    apiFetch<{
+      preview_url: string;
+      page_width?: number | null;
+      page_height?: number | null;
+    }>(`/documents/${documentId}/pages/${pageNumber}/preview`)
+      .then(async (meta) => {
+        if (!active) return;
+        if (meta.page_width && meta.page_height) {
+          setVisualDims({ width: meta.page_width, height: meta.page_height });
+        }
+        if (meta.preview_url.startsWith("http")) {
+          setVisualUrl(meta.preview_url);
+          return;
+        }
+        const endpoint = meta.preview_url.startsWith("/api/v1")
+          ? `${API_BASE_URL}${meta.preview_url.slice("/api/v1".length)}`
+          : meta.preview_url;
+        const imgRes = await fetch(endpoint, {
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+        });
+        if (!imgRes.ok) throw new Error(`HTTP ${imgRes.status}`);
+        const blob = await imgRes.blob();
+        if (!active) return;
+        objUrl = URL.createObjectURL(blob);
+        setVisualUrl(objUrl);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setVisualError(err instanceof Error ? err.message : "Preview unavailable");
+      });
+
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [tab, documentId, pageNumber, accessToken, isPdf, isImage]);
+
+  React.useEffect(() => {
+    let active = true;
+    let objUrl: string | null = null;
     setFileError(null);
     setBlobUrl(null);
 
-    if (!isPdf && !isImage) return;
+    if (tab !== "preview" || (!isPdf && !isImage)) return;
 
     fetch(`${API_BASE_URL}/documents/${documentId}/file`, {
       headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
@@ -75,12 +152,52 @@ export function DocumentViewer({
       active = false;
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
-  }, [documentId, accessToken, isPdf, isImage]);
+  }, [tab, documentId, accessToken, isPdf, isImage]);
+
+  const downloadTablesCsv = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/${documentId}/tables/export`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${filename.replace(/\.[^.]+$/, "")}-tables.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Downloaded extracted tables CSV (AI-extracted, please verify)");
+    } catch {
+      toast.error("Failed to export extracted tables CSV");
+    }
+  };
+
+  const bboxStyle = React.useMemo(() => {
+    if (!highlightBbox || highlightBbox.length !== 4 || !visualDims) return null;
+    const [x0, y0, x1, y1] = highlightBbox;
+    const left = Math.max(0, Math.min(100, (x0 / visualDims.width) * 100));
+    const top = Math.max(0, Math.min(100, (y0 / visualDims.height) * 100));
+    const width = Math.max(2, Math.min(100 - left, ((x1 - x0) / visualDims.width) * 100));
+    const height = Math.max(2, Math.min(100 - top, ((y1 - y0) / visualDims.height) * 100));
+    return { left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` };
+  }, [highlightBbox, visualDims]);
 
   return (
     <div className="flex h-full flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
+          {(isPdf || isImage) && (
+            <Button
+              type="button"
+              size="sm"
+              variant={tab === "visual" ? "default" : "outline"}
+              onClick={() => setTab("visual")}
+              className="h-7 text-xs"
+            >
+              Visual Citation
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -101,55 +218,81 @@ export function DocumentViewer({
           </Button>
         </div>
 
-        {tab === "preview" && isPdf && (
-          <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={downloadTablesCsv}
+            title="Export extracted tables as CSV (AI-extracted, please verify)"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            CSV
+          </Button>
+          {onShareQr && (
             <Button
               type="button"
-              size="icon"
+              size="sm"
               variant="outline"
-              className="h-7 w-7"
-              onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
-              disabled={pageNumber <= 1}
-              aria-label="Previous page"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={onShareQr}
+              aria-label="Share document QR link"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+              QR
             </Button>
-            <span className="px-1.5 text-xs">
-              {pageNumber} / {numPages}
-            </span>
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              className="h-7 w-7"
-              onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
-              disabled={pageNumber >= numPages}
-              aria-label="Next page"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              className="h-7 w-7"
-              onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
-              aria-label="Zoom out"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              className="h-7 w-7"
-              onClick={() => setScale((s) => Math.min(2.0, Number((s + 0.15).toFixed(2))))}
-              aria-label="Zoom in"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        )}
+          )}
+          {(tab === "preview" || tab === "visual") && isPdf && (
+            <>
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="h-7 w-7"
+                onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+                disabled={pageNumber <= 1}
+                aria-label="Previous page"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <span className="px-1.5 text-xs">
+                {pageNumber} / {numPages}
+              </span>
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="h-7 w-7"
+                onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+                disabled={pageNumber >= numPages}
+                aria-label="Next page"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="h-7 w-7"
+                onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+                aria-label="Zoom out"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="h-7 w-7"
+                onClick={() => setScale((s) => Math.min(2.0, Number((s + 0.15).toFixed(2))))}
+                aria-label="Zoom in"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="relative">
@@ -162,7 +305,49 @@ export function DocumentViewer({
         />
       </div>
 
-      {tab === "preview" ? (
+      {tab === "visual" ? (
+        <div className="flex-1 overflow-auto rounded-md border bg-muted/20 p-2">
+          <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>
+              Rendered Page {pageNumber} preview
+              {sourceType ? ` (${sourceType.replace("_", " ")})` : ""}
+            </span>
+            {highlightBbox && highlightBbox.length === 4 && (
+              <Badge variant="info" className="text-[10px]">
+                Cited region highlighted
+              </Badge>
+            )}
+          </div>
+          {visualError && (
+            <p className="p-4 text-xs text-destructive">
+              Visual preview unavailable ({visualError}). Switch to Original File or Extracted Text.
+            </p>
+          )}
+          {!visualUrl && !visualError && (
+            <p className="p-4 text-xs text-muted-foreground">Loading page preview...</p>
+          )}
+          {visualUrl && (
+            <div
+              className="relative inline-block origin-top-left"
+              style={{ transform: `scale(${scale})`, transformOrigin: "top left" }}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={visualUrl}
+                alt={`${filename} page ${pageNumber} preview`}
+                className="max-w-full rounded border bg-white"
+              />
+              {bboxStyle && (
+                <div
+                  aria-label="Highlighted citation region"
+                  style={bboxStyle}
+                  className="pointer-events-none absolute rounded border-2 border-amber-500 bg-amber-400/20 shadow-sm"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      ) : tab === "preview" ? (
         <div className="flex-1 overflow-auto rounded-md border bg-muted/20 p-2">
           {isPdf && (
             <>

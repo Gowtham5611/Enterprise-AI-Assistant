@@ -268,3 +268,56 @@ export async function uploadDocumentWithPresignedFallback(
     body: fd,
   });
 }
+
+export interface ChatAttachmentUploadResult {
+  attachment_id: string;
+  storage_key: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export async function uploadChatAttachmentWithPresignedFallback(
+  file: File
+): Promise<ChatAttachmentUploadResult> {
+  const presign = await apiFetch<{
+    attachment_id: string;
+    storage_key: string;
+    filename: string;
+    upload_url: string;
+    direct_s3: boolean;
+    max_bytes: number;
+  }>("/chat/attachments/upload-url", {
+    method: "POST",
+    body: JSON.stringify({
+      filename: file.name,
+      content_type: file.type || "image/png",
+      size_bytes: file.size,
+    }),
+  });
+
+  if (presign.direct_s3 && presign.upload_url.startsWith("http")) {
+    const putRes = await fetch(presign.upload_url, {
+      method: "PUT",
+      headers: { "Content-Type": file.type || "image/png" },
+      body: file,
+    });
+    if (!putRes.ok) {
+      throw new ApiClientError(putRes.status, "Direct S3 image upload failed");
+    }
+    return {
+      attachment_id: presign.attachment_id,
+      storage_key: presign.storage_key,
+      filename: presign.filename,
+      mime_type: file.type || "image/png",
+      size_bytes: file.size,
+    };
+  }
+
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<ChatAttachmentUploadResult>("/chat/attachments/upload", {
+    method: "POST",
+    body: fd,
+  });
+}

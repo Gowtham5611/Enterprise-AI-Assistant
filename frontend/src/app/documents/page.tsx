@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, Search, Trash2, UploadCloud } from "lucide-react";
+import { QrCode, RefreshCw, Search, Trash2, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
@@ -11,6 +11,8 @@ import {
   type DocumentItem,
 } from "@/components/documents/documents-table";
 import { DocumentViewer } from "@/components/documents/document-viewer";
+import { QrScannerDialog } from "@/components/qr/qr-scanner-dialog";
+import { QrShareDialog } from "@/components/qr/qr-share-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, Drawer } from "@/components/ui/dialog";
@@ -66,6 +68,9 @@ export default function DocumentsPage() {
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
 
   const [previewDoc, setPreviewDoc] = React.useState<DocumentItem | null>(null);
+  const [previewInitialPage, setPreviewInitialPage] = React.useState<number>(1);
+  const [qrScannerOpen, setQrScannerOpen] = React.useState(false);
+  const [shareQrDoc, setShareQrDoc] = React.useState<DocumentItem | null>(null);
   const [permDoc, setPermDoc] = React.useState<DocumentItem | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<DocumentItem | null>(null);
   const [permVisibility, setPermVisibility] = React.useState<DocumentItem["visibility"]>("private");
@@ -229,7 +234,39 @@ export default function DocumentsPage() {
     }
   };
 
-  const docs = docsQuery.data?.items ?? [];
+  const handleExportCsv = async (doc: DocumentItem) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/${doc.id}/tables/export`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!res.ok) throw new Error("Export failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${doc.filename.replace(/\.[^.]+$/, "")}-tables.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Downloaded extracted tables CSV (AI-extracted, please verify)");
+    } catch {
+      toast.error("Failed to export extracted tables CSV");
+    }
+  };
+
+  const docs = React.useMemo(() => docsQuery.data?.items ?? [], [docsQuery.data?.items]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || docs.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("doc");
+    if (!targetId) return;
+    const found = docs.find((d) => d.id === targetId);
+    if (found) {
+      const p = Number(params.get("page") || "1");
+      setPreviewInitialPage(Number.isFinite(p) && p >= 1 ? p : 1);
+      setPreviewDoc(found);
+    }
+  }, [docs]);
 
   return (
     <AuthGuard>
@@ -238,7 +275,18 @@ export default function DocumentsPage() {
           <PageHeader
             breadcrumbs={[{ label: "Workspace", href: "/dashboard" }, { label: "Documents" }]}
             title="Documents"
-            description="Upload PDF, DOCX, XLSX, CSV, TXT, or MD files and manage role-based visibility."
+            description="Upload PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, or images (PNG, JPG, WEBP) with role-based visibility."
+            actions={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setQrScannerOpen(true)}
+              >
+                <QrCode className="h-4 w-4" aria-hidden="true" />
+                Scan QR
+              </Button>
+            }
           />
 
           {/* Upload Dropzone Card */}
@@ -306,13 +354,13 @@ export default function DocumentsPage() {
                     : "Drag & drop files here, or click to browse"}
                 </span>
                 <span className="mt-1 text-xs text-muted-foreground">
-                  Supported: PDF, DOCX, XLSX, CSV, TXT, MD
+                  Supported: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, PNG, JPG, WEBP
                 </span>
                 <input
                   type="file"
                   multiple
                   className="sr-only"
-                  accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.md"
+                  accept=".pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.png,.jpg,.jpeg,.webp"
                   onChange={(e) => handleUploadFiles(e.target.files)}
                   disabled={uploading}
                 />
@@ -424,7 +472,10 @@ export default function DocumentsPage() {
               onToggleSelectAll={(checked) =>
                 setSelectedIds(checked ? docs.map((d) => d.id) : [])
               }
-              onPreview={(d) => setPreviewDoc(d)}
+              onPreview={(d) => {
+                setPreviewInitialPage(1);
+                setPreviewDoc(d);
+              }}
               onEditPerm={(d) => {
                 setPermDoc(d);
                 setPermVisibility(d.visibility);
@@ -434,6 +485,8 @@ export default function DocumentsPage() {
               onReprocess={(id) => reprocessMutation.mutate(id)}
               onDelete={(d) => setDeleteTarget(d)}
               onDownload={handleDownload}
+              onShareQr={(d) => setShareQrDoc(d)}
+              onExportCsv={handleExportCsv}
             />
           )}
         </div>
@@ -452,11 +505,17 @@ export default function DocumentsPage() {
             <div className="flex h-full flex-col gap-3">
               {previewDoc.coverage_report && (
                 <div className="flex flex-wrap gap-2 rounded-lg border border-border bg-surface-subtle px-3 py-2 text-[11px] text-muted-foreground">
-                  <span>Pages: {previewDoc.coverage_report.pages ?? previewDoc.page_count}</span>
-                  <span>Chunks: {previewDoc.coverage_report.chunks ?? 0}</span>
-                  <span>Tables: {previewDoc.coverage_report.tables ?? 0}</span>
-                  <span>Figures: {previewDoc.coverage_report.figures_analysed ?? 0}</span>
-                  <span>OCR: {previewDoc.coverage_report.ocr_pages ?? 0}</span>
+                  <span>Pages: {Number(previewDoc.coverage_report.pages ?? previewDoc.page_count ?? 1)}</span>
+                  <span>Chunks: {Number(previewDoc.coverage_report.chunks ?? 0)}</span>
+                  <span>Tables: {Number(previewDoc.coverage_report.tables ?? 0)}</span>
+                  <span>Figures: {Number(previewDoc.coverage_report.figures_analysed ?? 0)}</span>
+                  <span>QR: {Number(previewDoc.coverage_report.qr_codes_found ?? 0)}</span>
+                  <span>OCR: {Number(previewDoc.coverage_report.ocr_pages ?? 0)}</span>
+                  {Number(previewDoc.coverage_report.vision_items_skipped ?? 0) > 0 && (
+                    <span className="text-amber-700 dark:text-amber-300">
+                      Not analyzed: {Number(previewDoc.coverage_report.vision_items_skipped)}
+                    </span>
+                  )}
                 </div>
               )}
               <div className="flex-1 min-h-0">
@@ -465,7 +524,9 @@ export default function DocumentsPage() {
                   filename={previewDoc.filename}
                   mime={previewDoc.mime}
                   pageCount={previewDoc.page_count}
+                  initialPage={previewInitialPage}
                   extractedPages={pagesQuery.data ?? []}
+                  onShareQr={() => setShareQrDoc(previewDoc)}
                 />
               </div>
             </div>
@@ -554,6 +615,18 @@ export default function DocumentsPage() {
             </div>
           )}
         </Dialog>
+
+        <QrScannerDialog
+          open={qrScannerOpen}
+          onClose={() => setQrScannerOpen(false)}
+        />
+
+        <QrShareDialog
+          open={Boolean(shareQrDoc)}
+          onClose={() => setShareQrDoc(null)}
+          title={shareQrDoc?.filename || "Document"}
+          deepLinkPath={shareQrDoc ? `/documents?doc=${shareQrDoc.id}` : "/documents"}
+        />
       </AppShell>
     </AuthGuard>
   );

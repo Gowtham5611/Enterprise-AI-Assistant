@@ -103,6 +103,9 @@ def filter_citations_used(
 
     used: list[dict[str, Any]] = []
     for c in citations:
+        if str(c.get("source_type", "")) == "attachment":
+            used.append(c)
+            continue
         fname = str(c.get("filename", "")).lower()
         page = str(c.get("page", ""))
         if fname and fname in ans_l and (not page or page in ans_l):

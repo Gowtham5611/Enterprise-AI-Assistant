@@ -212,6 +212,25 @@ export default function LoginPage() {
               .
             </div>
           ) : null}
+
+          <details className="rounded-lg border border-border/70 bg-surface-subtle/50 px-3 py-2 text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none font-medium text-foreground">
+              Open on your phone
+            </summary>
+            <div className="mt-2 flex items-center gap-3">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/qr-live-demo.png"
+                alt="QR code to open Enterprise AI Assistant on your phone"
+                width={84}
+                height={84}
+                className="rounded border border-border bg-white p-1"
+              />
+              <p className="text-[11px] leading-relaxed">
+                Scan with your phone camera to open the workspace sign-in page on mobile.
+              </p>
+            </div>
+          </details>
         </CardContent>
       </Card>
     </AuthSplitLayout>

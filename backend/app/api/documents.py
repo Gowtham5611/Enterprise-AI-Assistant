@@ -921,5 +921,162 @@ async def get_document_figure(
     return Response(content=fig_path.read_bytes(), media_type="image/png")
 
 
+def _ensure_page_preview_asset(doc: Document, page: int) -> tuple[str, float | None, float | None]:
+    """Ensure `derived/<doc_id>/pages/p<page>.webp` exists in storage and return key + dims."""
+    if page < 1:
+        raise NotFoundError("Invalid page number")
+    key = f"derived/{doc.id}/pages/p{page}.webp"
+    page_w: float | None = None
+    page_h: float | None = None
+    for entry in doc.extracted_pages or []:
+        if isinstance(entry, dict) and int(entry.get("page", 0)) == page:
+            page_w = entry.get("page_width")
+            page_h = entry.get("page_height")
+            if entry.get("preview_image_key"):
+                key = str(entry["preview_image_key"])
+            break
+
+    try:
+        storage.head_object(key)
+        return key, page_w, page_h
+    except Exception:
+        pass
+
+    ext = Path(doc.filename).suffix.lower()
+    raw = storage.download_bytes(doc.storage_key)
+    if ext in IMAGE_EXTENSIONS or doc.mime.startswith("image/"):
+        from app.services.ingestion.images import sanitize_and_render_image
+
+        san = sanitize_and_render_image(raw, ext=ext or ".png", filename=doc.filename)
+        storage.upload_bytes(key, san.webp_bytes, "image/webp")
+        return key, float(san.width), float(san.height)
+    if ext == ".pdf" or doc.mime == "application/pdf":
+        import fitz
+
+        from app.services.ingestion.multimodal import _render_webp_from_bytes
+
+        with fitz.open(stream=raw, filetype="pdf") as pdf_doc:
+            if page > len(pdf_doc):
+                raise NotFoundError(f"Page {page} not found")
+            pg = pdf_doc[page - 1]
+            pix = pg.get_pixmap(dpi=130)
+            webp_bytes, _w, _h, _dh = _render_webp_from_bytes(pix.tobytes("png"), max_dim=1400)
+            storage.upload_bytes(key, webp_bytes, "image/webp")
+            return key, round(float(pg.rect.width), 2), round(float(pg.rect.height), 2)
+    raise NotFoundError("Page preview not available for this document format")
+
+
+@router.get("/{doc_id}/pages/{page}/image")
+async def get_document_page_image(
+    doc_id: uuid.UUID,
+    page: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Stream derived page WebP image bytes directly after permission verification."""
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to view this document")
+    key, _, _ = _ensure_page_preview_asset(doc, page)
+    return Response(
+        content=storage.download_bytes(key),
+        media_type="image/webp",
+        headers={"Cache-Control": "private, max-age=120"},
+    )
+
+
+@router.get("/{doc_id}/pages/{page}/preview")
+async def get_document_page_preview(
+    doc_id: uuid.UUID,
+    page: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Return a short-lived pre-signed GET URL (or local image endpoint) for page preview."""
+    from app.storage import get_storage_backend
+
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to view this document")
+
+    key, page_w, page_h = _ensure_page_preview_asset(doc, page)
+    settings = get_settings()
+    backend = get_storage_backend()
+    expires_in = settings.PRESIGNED_URL_TTL_SECONDS
+    try:
+        preview_url = backend.generate_presigned_get_url(key, expires_in=expires_in)
+    except NotImplementedError:
+        preview_url = f"/api/v1/documents/{doc.id}/pages/{page}/image"
+
+    return {
+        "document_id": str(doc.id),
+        "page": page,
+        "preview_url": preview_url,
+        "expires_in": expires_in,
+        "page_width": page_w,
+        "page_height": page_h,
+    }
+
+
+@router.get("/{doc_id}/tables/export")
+async def export_document_tables_csv(
+    doc_id: uuid.UUID,
+    page: int | None = Query(default=None, ge=1),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Export extracted vision/document tables as CSV (clearly marked AI-extracted)."""
+    import csv
+
+    doc = await _get_doc_or_404(db, doc_id)
+    if not can_access_document(current_user, doc):
+        raise ForbiddenError("You do not have permission to export tables from this document")
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["# AI-extracted, please verify", f"Source: {doc.filename}"])
+    found_any = False
+
+    for entry in doc.extracted_pages or []:
+        if not isinstance(entry, dict):
+            continue
+        pno = int(entry.get("page", 1))
+        if page is not None and pno != page:
+            continue
+        for tbl in entry.get("tables") or []:
+            if not isinstance(tbl, dict):
+                continue
+            found_any = True
+            title = str(tbl.get("title") or f"Table p.{pno}")
+            writer.writerow([f"Page {pno}", title])
+            if tbl.get("headers"):
+                writer.writerow([str(h) for h in tbl["headers"]])
+            for row in tbl.get("rows") or []:
+                writer.writerow([str(c) for c in row])
+            writer.writerow([])
+
+    if not found_any:
+        # Also parse markdown pipe tables from extracted page text if present
+        for entry in doc.extracted_pages or []:
+            if not isinstance(entry, dict):
+                continue
+            pno = int(entry.get("page", 1))
+            if page is not None and pno != page:
+                continue
+            for ln in str(entry.get("text") or "").splitlines():
+                if "|" in ln and "---" not in ln:
+                    cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                    if len(cells) >= 2:
+                        found_any = True
+                        writer.writerow(cells)
+
+    stem = Path(doc.filename).stem
+    return Response(
+        content=out.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{stem}_tables.csv"'},
+    )
+
+
 # Keep unused import check clean
 _ = func.count

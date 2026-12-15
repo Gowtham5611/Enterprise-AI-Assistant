@@ -92,6 +92,8 @@ async def stream_rag_chat(
     history: list[dict[str, str]],
     *,
     detail_mode: str = "concise",
+    answer_mode: str = "ground_only",
+    attachments: list[dict[str, Any]] | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream SSE events (token, citations, done, error) for a RAG chat turn."""
@@ -117,9 +119,13 @@ async def stream_rag_chat(
                 {"message": f"Monthly token limit ({used_tokens}/{limit_tokens}) exceeded."},
             )
             return
-        # 1. Semantic Cache (scoped by user permissions + detail_mode)
-        cached = await get_cached_answer(
-            redis_client, user, question, q_vec, detail_mode=detail_mode
+        # 1. Semantic Cache (skip cache when attachments or general_knowledge are requested)
+        cached = (
+            await get_cached_answer(
+                redis_client, user, question, q_vec, detail_mode=detail_mode
+            )
+            if not attachments and answer_mode == "ground_only"
+            else None
         )
         if cached:
             CACHE_HITS.inc()
@@ -135,6 +141,7 @@ async def stream_rag_chat(
                 role="assistant",
                 content=answer_text,
                 citations=citations,
+                verification_status="verified",
                 debug_info={"cache_hit": True},
                 tokens=max(1, len(answer_text.split())),
                 latency_ms=latency_ms,
@@ -157,7 +164,12 @@ async def stream_rag_chat(
             await db.refresh(assistant_msg)
             yield _sse_event(
                 "done",
-                {"message_id": str(assistant_msg.id), "conversation_id": str(conversation.id)},
+                {
+                    "message_id": str(assistant_msg.id),
+                    "conversation_id": str(conversation.id),
+                    "answer_mode": answer_mode,
+                    "verification_status": "verified",
+                },
             )
             return
 
@@ -263,6 +275,69 @@ async def stream_rag_chat(
         # 4. Guardrails on retrieved chunks
         pii_enabled = await is_pii_masking_enabled(db)
         sanitized_chunks: list[RetrievedChunk] = []
+        for att in (attachments or [])[:3]:
+            att_key = str(att.get("storage_key") or "")
+            att_name = str(att.get("filename") or "attachment.png")
+            if not att_key.startswith(f"uploads/chat/{user.id}/"):
+                continue
+            try:
+                from pathlib import Path as _AttPath
+
+                from app.services import storage as _att_storage
+                from app.services.ingestion.images import sanitize_and_render_image
+                from app.services.ingestion.qr import decode_barcodes_from_image_bytes
+                from app.services.ingestion.vision import (
+                    analyze_image_cached,
+                    vision_result_to_text,
+                )
+                from app.services.quotas import record_image_analysis_usage
+
+                att_bytes = _att_storage.download_bytes(att_key)
+                ext_att = (
+                    _AttPath(att_key).suffix.lower()
+                    or _AttPath(att_name).suffix.lower()
+                    or ".png"
+                )
+                san_att = sanitize_and_render_image(
+                    att_bytes, ext=ext_att, filename=att_name
+                )
+                vis_res = await analyze_image_cached(
+                    san_att.webp_bytes,
+                    mime_type="image/webp",
+                    context_hint=f"Chat attachment: {att_name}",
+                )
+                att_txt = vision_result_to_text(vis_res, filename=att_name, page=1)
+                qr_codes = decode_barcodes_from_image_bytes(
+                    san_att.webp_bytes, try_rotations=True
+                )
+                if qr_codes:
+                    qr_lines = "\n".join(
+                        f"QR ({c.payload_type}): {c.raw_payload}" for c in qr_codes
+                    )
+                    att_txt = f"{att_txt}\n\nDecoded QR Codes:\n{qr_lines}"
+                att_txt = strip_prompt_injection(att_txt)
+                await record_image_analysis_usage(db, user.id, count=1)
+                sanitized_chunks.append(
+                    RetrievedChunk(
+                        chunk_id=f"att:{att_key}",
+                        document_id=att_key,
+                        filename=att_name,
+                        page=1,
+                        section_title="Chat Image Attachment",
+                        chunk_index=0,
+                        text=att_txt,
+                        score=1.0,
+                        department=user.department,
+                        visibility="private",
+                        chunk_type="figure",
+                        source_type="attachment",
+                        image_key=att_key,
+                        caption=f"Uploaded image: {att_name}",
+                    )
+                )
+            except Exception as att_exc:
+                logger.warning("chat_attachment_analysis_failed", key=att_key, error=str(att_exc))
+
         for c in reranked:
             txt = strip_prompt_injection(c.text)
             if pii_enabled:
@@ -280,9 +355,12 @@ async def stream_rag_chat(
                     department=c.department,
                     visibility=c.visibility,
                     chunk_type=c.chunk_type,
+                    source_type=c.source_type,
                     is_placeholder=c.is_placeholder,
                     doc_version=c.doc_version,
                     image_path=c.image_path,
+                    image_key=c.image_key,
+                    caption=c.caption,
                     bbox=c.bbox,
                 )
             )
@@ -340,14 +418,32 @@ async def stream_rag_chat(
             else RAG_SYSTEM_PROMPT + CONCISE_MODE_INSTRUCTION
         )
         if not sanitized_chunks:
-            fallback = (
-                f"I could not find this in the available documents "
-                f"(searched {searchable_docs_count} documents, {searchable_pages_count} pages)."
-            )
-            full_answer_parts.append(fallback)
-            first_token_ms = int((time.perf_counter() - total_start) * 1000)
-            yield _sse_event("token", {"token": fallback})
-            citations = []
+            if answer_mode == "general_knowledge":
+                gk_prefix = "General knowledge, not from your documents\n\n"
+                full_answer_parts.append(gk_prefix)
+                yield _sse_event("token", {"token": gk_prefix})
+                gk_sys = (
+                    "You are a helpful AI assistant. The workspace documents contain no relevant "
+                    "match for this question. Answer using general background knowledge only, "
+                    "concisely and accurately, and NEVER fabricate or mention document citations."
+                )
+                async for token in llm.stream_generate(gk_sys, f"Question: {question}"):
+                    if is_disconnected and await is_disconnected():
+                        return
+                    if first_token_ms is None:
+                        first_token_ms = int((time.perf_counter() - total_start) * 1000)
+                    full_answer_parts.append(token)
+                    yield _sse_event("token", {"token": token})
+                citations = []
+            else:
+                fallback = (
+                    f"I could not find this in the available documents "
+                    f"(searched {searchable_docs_count} documents, {searchable_pages_count} pages)."
+                )
+                full_answer_parts.append(fallback)
+                first_token_ms = int((time.perf_counter() - total_start) * 1000)
+                yield _sse_event("token", {"token": fallback})
+                citations = []
         else:
             user_prompt = f"Context:\n{context_str}\n\nQuestion: {question}\nAnswer:"
             async for token in llm.stream_generate(sys_prompt, user_prompt):
@@ -364,7 +460,8 @@ async def stream_rag_chat(
 
         # 5b. Auto-retry once with broader context if first pass refused
         if (
-            "could not find this in the available documents" in answer_text.lower()
+            answer_mode == "ground_only"
+            and "could not find this in the available documents" in answer_text.lower()
             and searchable_docs_count > 0
         ):
             broader_cands = await hybrid_retrieve(
@@ -419,9 +516,23 @@ async def stream_rag_chat(
                     yield _sse_event("replace", {"content": answer_text})
 
         # 6. Post-streaming faithfulness check (append warning; never wipe a non-empty answer)
-        faithful, faith_score, faith_reason = await check_faithfulness(
-            answer_text, context_str, helper_llm
-        )
+        if answer_mode == "general_knowledge" and not sanitized_chunks:
+            faithful, faith_score, faith_reason = (
+                False,
+                0.0,
+                "Answered from general knowledge outside uploaded documents.",
+            )
+            verification_status = "unverified"
+        else:
+            faithful, faith_score, faith_reason = await check_faithfulness(
+                answer_text, context_str, helper_llm
+            )
+            if faithful and faith_score >= 0.7:
+                verification_status = "verified"
+            elif faith_score >= 0.4:
+                verification_status = "partially_verified"
+            else:
+                verification_status = "unverified"
         if not faithful and sanitized_chunks:
             note = f"\n\n> ⚠️ Verification note: {faith_reason}"
             answer_text += note
@@ -497,6 +608,7 @@ async def stream_rag_chat(
             role="assistant",
             content=answer_text,
             citations=citations,
+            verification_status=verification_status,
             debug_info=debug_info,
             tokens=max(1, len(answer_text.split())),
             latency_ms=latency_ms,
@@ -525,6 +637,8 @@ async def stream_rag_chat(
                 "conversation_id": str(conversation.id),
                 "latency_ms": latency_ms,
                 "model_name": llm.model_name,
+                "answer_mode": answer_mode,
+                "verification_status": verification_status,
                 "debug_info": debug_info,
             },
         )

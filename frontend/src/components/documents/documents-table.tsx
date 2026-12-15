@@ -3,9 +3,11 @@
 import {
   Download,
   Eye,
+  FileSpreadsheet,
   FileText,
   Folder,
   MoreHorizontal,
+  QrCode,
   RefreshCw,
   Shield,
   Trash2,
@@ -34,7 +36,7 @@ export interface DocumentItem {
   tags: string[];
   folder: string;
   page_count: number;
-  coverage_report?: Record<string, number> | null;
+  coverage_report?: Record<string, unknown> | null;
   error?: string | null;
   created_at: string;
   updated_at: string;
@@ -75,6 +77,8 @@ export function DocumentsTable({
   onReprocess,
   onDelete,
   onDownload,
+  onShareQr,
+  onExportCsv,
 }: {
   docs: DocumentItem[];
   isAdmin?: boolean;
@@ -86,6 +90,8 @@ export function DocumentsTable({
   onReprocess: (id: string) => void;
   onDelete: (doc: DocumentItem) => void;
   onDownload: (doc: DocumentItem) => void;
+  onShareQr?: (doc: DocumentItem) => void;
+  onExportCsv?: (doc: DocumentItem) => void;
 }) {
   if (docs.length === 0) {
     return (
@@ -272,6 +278,18 @@ export function DocumentsTable({
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                       Download
                     </DropdownMenuItem>
+                    {onExportCsv && (
+                      <DropdownMenuItem onClick={() => onExportCsv(doc)}>
+                        <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                        Export Tables CSV
+                      </DropdownMenuItem>
+                    )}
+                    {onShareQr && (
+                      <DropdownMenuItem onClick={() => onShareQr(doc)}>
+                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                        Share QR Link
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem destructive onClick={() => onDelete(doc)}>
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

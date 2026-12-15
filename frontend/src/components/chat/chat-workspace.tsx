@@ -10,31 +10,46 @@ import {
   Check,
   Copy,
   Download,
+  FileSpreadsheet,
   FileText,
   History,
   MessageSquare,
   MessageSquarePlus,
+  Paperclip,
   Pencil,
+  QrCode,
   RotateCcw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
 import { DocumentViewer } from "@/components/documents/document-viewer";
 import { MarkdownContent } from "@/components/markdown-content";
+import { QrScannerDialog } from "@/components/qr/qr-scanner-dialog";
+import { QrShareDialog } from "@/components/qr/qr-share-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, Drawer } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { API_BASE_URL, ApiClientError, apiFetch, refreshAccessToken } from "@/lib/api";
+import {
+  API_BASE_URL,
+  ApiClientError,
+  apiFetch,
+  refreshAccessToken,
+  uploadChatAttachmentWithPresignedFallback,
+  type ChatAttachmentUploadResult,
+} from "@/lib/api";
 import { formatLatexMath } from "@/lib/math";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/store/auth";
@@ -50,7 +65,10 @@ export interface CitationItem {
   highlight_end?: number;
   score: number;
   chunk_type?: string;
+  source_type?: string;
   image_path?: string | null;
+  image_key?: string | null;
+  caption?: string | null;
   bbox?: number[] | null;
 }
 
@@ -98,6 +116,9 @@ export interface ChatMessageItem {
   role: "user" | "assistant";
   content: string;
   citations: CitationItem[];
+  verification_status?: "verified" | "partially_verified" | "unverified" | string;
+  answer_mode?: "ground_only" | "general_knowledge";
+  attachments?: Array<{ storage_key: string; filename: string; mime_type?: string }>;
   latency_ms?: number;
   model_name?: string;
   debug_info?: RetrievalDebugInfo;
@@ -111,7 +132,34 @@ interface ConversationSummary {
 }
 
 interface ConversationDetail extends ConversationSummary {
+  answer_mode?: "ground_only" | "general_knowledge";
   messages: ChatMessageItem[];
+}
+
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  ocr: "OCR",
+  figure: "Figure",
+  chart: "Chart",
+  table_image: "Table",
+  qr: "QR",
+  attachment: "Attachment",
+};
+
+function extractMarkdownTableCsv(markdown: string): string | null {
+  const lines = markdown
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.includes("|") && !/^\|?[\s:-]+\|/.test(l));
+  if (lines.length < 2) return null;
+  const rows = lines.map((ln) =>
+    ln
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => `"${cell.trim().replace(/"/g, '""')}"`)
+      .join(",")
+  );
+  return `"# AI-extracted, please verify"\n${rows.join("\n")}\n`;
 }
 
 const SUGGESTED_QUESTIONS = [
@@ -136,11 +184,13 @@ export function ChatMessageBubble({
   onSelectCitation,
   onFeedback,
   onRegenerate,
+  onPromoteAttachment,
 }: {
   message: ChatMessageItem;
   onSelectCitation: (c: CitationItem) => void;
   onFeedback?: (messageId: string, rating: "up" | "down") => void;
   onRegenerate?: () => void;
+  onPromoteAttachment?: (storageKey: string, filename: string) => void;
 }) {
   const [copied, setCopied] = React.useState(false);
   const [showInspector, setShowInspector] = React.useState(false);
@@ -153,26 +203,73 @@ export function ChatMessageBubble({
 
   if (message.role === "user") {
     return (
-      <div className="flex justify-end">
+      <div className="flex flex-col items-end gap-1.5">
         <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
           {message.content}
         </div>
+        {message.attachments && message.attachments.length > 0 && (
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {message.attachments.map((att) => (
+              <div
+                key={att.storage_key}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-0.5 text-[11px] text-foreground"
+              >
+                <Paperclip className="h-3 w-3 text-primary" aria-hidden="true" />
+                <span className="max-w-[140px] truncate">{att.filename}</span>
+                {onPromoteAttachment && (
+                  <button
+                    type="button"
+                    onClick={() => onPromoteAttachment(att.storage_key, att.filename)}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    Add to knowledge base
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
 
   const missingEvidence = message.content ? isMissingEvidence(message.content) : false;
+  const isGeneralKnowledge = message.content
+    .trim()
+    .toLowerCase()
+    .startsWith("general knowledge, not from your documents");
+  const csvContent = extractMarkdownTableCsv(message.content);
+
+  const downloadCsvTable = () => {
+    let payload = csvContent;
+    if (!payload && message.debug_info?.sql_result?.rows?.length) {
+      const cols = message.debug_info.sql_result.columns.map((c) => `"${String(c)}"`).join(",");
+      const rows = message.debug_info.sql_result.rows.map((r) =>
+        r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")
+      );
+      payload = `"# AI-extracted, please verify"\n${cols}\n${rows.join("\n")}\n`;
+    }
+    if (!payload) return;
+    const blob = new Blob([payload], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "extracted-table.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Downloaded table CSV (AI-extracted, please verify)");
+  };
 
   return (
     <div
       className={cn(
         "flex flex-col gap-3 rounded-2xl border p-4 shadow-sm",
-        missingEvidence
+        missingEvidence || isGeneralKnowledge
           ? "border-amber-300/80 bg-amber-50/70 dark:border-amber-800/60 dark:bg-amber-950/25"
           : "border-border/80 bg-card"
       )}
     >
-      <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
         <span className="flex h-6 w-6 items-center justify-center rounded-md bg-primary/10 text-primary">
           {missingEvidence ? (
             <AlertTriangle className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" aria-hidden="true" />
@@ -186,6 +283,28 @@ export function ChatMessageBubble({
         {missingEvidence && (
           <Badge variant="warning" className="text-[10px]">
             Strict Grounding
+          </Badge>
+        )}
+        {isGeneralKnowledge && (
+          <Badge variant="warning" className="text-[10px]">
+            General knowledge, not from your documents
+          </Badge>
+        )}
+        {message.verification_status === "verified" && (
+          <Badge variant="success" className="gap-1 text-[10px]">
+            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+            Verified
+          </Badge>
+        )}
+        {message.verification_status === "partially_verified" && (
+          <Badge variant="warning" className="gap-1 text-[10px]">
+            <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+            Partially verified
+          </Badge>
+        )}
+        {message.verification_status === "unverified" && !isGeneralKnowledge && (
+          <Badge variant="outline" className="text-[10px]">
+            Unverified
           </Badge>
         )}
       </div>
@@ -234,19 +353,43 @@ export function ChatMessageBubble({
           <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             Sources
           </span>
-          {message.citations.map((c, idx) => (
-            <button
-              key={`${c.document_id}-${c.page}-${idx}`}
-              type="button"
-              onClick={() => onSelectCitation(c)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
-            >
-              <FileText className="h-3 w-3 text-primary" aria-hidden="true" />
-              <span>
-                {c.filename}, p.{c.page}
-              </span>
-            </button>
-          ))}
+          {message.citations.map((c, idx) => {
+            const srcLabel = c.source_type ? SOURCE_TYPE_LABELS[c.source_type] : undefined;
+            return (
+              <button
+                key={`${c.document_id}-${c.page}-${idx}`}
+                type="button"
+                onClick={() => onSelectCitation(c)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
+              >
+                <FileText className="h-3 w-3 text-primary" aria-hidden="true" />
+                <span>
+                  {c.filename}, p.{c.page}
+                </span>
+                {srcLabel && (
+                  <span className="rounded bg-primary/10 px-1 py-0.5 text-[10px] font-semibold text-primary">
+                    {srcLabel}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {(csvContent || (message.debug_info?.sql_result?.rows?.length ?? 0) > 0) && (
+        <div className="flex items-center justify-between rounded-lg border border-border/70 bg-surface-subtle/60 px-2.5 py-1.5 text-[11px]">
+          <span className="text-muted-foreground">AI-extracted table detected — please verify</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 gap-1 px-2 text-[11px]"
+            onClick={downloadCsvTable}
+          >
+            <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
+            Download table (CSV)
+          </Button>
         </div>
       )}
 
@@ -405,6 +548,15 @@ export function ChatWorkspace({
   const [streaming, setStreaming] = React.useState(false);
   const [streamStage, setStreamStage] = React.useState<string>("");
   const [detailMode, setDetailMode] = React.useState<"concise" | "detailed">("concise");
+  const [answerMode, setAnswerMode] = React.useState<"ground_only" | "general_knowledge">(
+    "ground_only"
+  );
+  const [pendingAttachments, setPendingAttachments] = React.useState<
+    ChatAttachmentUploadResult[]
+  >([]);
+  const [uploadingAttachment, setUploadingAttachment] = React.useState(false);
+  const [qrScannerOpen, setQrScannerOpen] = React.useState(false);
+  const [shareCitationQr, setShareCitationQr] = React.useState<CitationItem | null>(null);
   const [llmError, setLlmError] = React.useState<string | null>(null);
   const [activeCitation, setActiveCitation] = React.useState<CitationItem | null>(null);
   const [feedbackModal, setFeedbackModal] = React.useState<{
@@ -414,6 +566,7 @@ export function ChatWorkspace({
   const [feedbackComment, setFeedbackComment] = React.useState("");
   const [renameTarget, setRenameTarget] = React.useState<ConversationSummary | null>(null);
   const [renameValue, setRenameValue] = React.useState("");
+  const attInputRef = React.useRef<HTMLInputElement | null>(null);
   const abortRef = React.useRef<AbortController | null>(null);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const stickyScrollRef = React.useRef(true);
@@ -492,6 +645,12 @@ export function ChatWorkspace({
   React.useEffect(() => {
     if (detailQuery.data) {
       setMessages(detailQuery.data.messages);
+      if (
+        detailQuery.data.answer_mode === "ground_only" ||
+        detailQuery.data.answer_mode === "general_knowledge"
+      ) {
+        setAnswerMode(detailQuery.data.answer_mode);
+      }
     } else if (!conversationId) {
       setMessages([]);
     }
@@ -527,16 +686,72 @@ export function ChatWorkspace({
     }
   };
 
+  const handleAttachFiles = async (fileList: FileList | File[] | null) => {
+    if (!fileList) return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const slots = Math.max(0, 3 - pendingAttachments.length);
+    if (slots === 0) {
+      toast.error("Maximum 3 image attachments per message");
+      return;
+    }
+    const chosen = files.slice(0, slots);
+    setUploadingAttachment(true);
+    try {
+      for (const f of chosen) {
+        if (!/\.(png|jpe?g|webp)$/i.test(f.name) && !f.type.startsWith("image/")) {
+          toast.error(`${f.name}: only PNG, JPG, or WEBP images are supported`);
+          continue;
+        }
+        if (f.size > 5 * 1024 * 1024) {
+          toast.error(`${f.name}: exceeds 5 MB limit`);
+          continue;
+        }
+        const uploaded = await uploadChatAttachmentWithPresignedFallback(f);
+        setPendingAttachments((prev) => [...prev, uploaded].slice(0, 3));
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "Image upload failed");
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const handlePromoteAttachment = async (storageKey: string, filename: string) => {
+    try {
+      await apiFetch("/chat/attachments/promote", {
+        method: "POST",
+        body: JSON.stringify({
+          storage_key: storageKey,
+          filename,
+          visibility: "private",
+        }),
+      });
+      toast.success(`${filename} added to knowledge base for indexing`);
+      queryClient.invalidateQueries({ queryKey: ["chat-docs-status"] });
+      queryClient.invalidateQueries({ queryKey: ["documents"] });
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "Failed to add to knowledge base");
+    }
+  };
+
   const sendQuestion = async (questionText: string) => {
     const q = questionText.trim();
     if (!q || streaming) return;
 
+    const attachmentsToSend = pendingAttachments.map((a) => ({
+      storage_key: a.storage_key,
+      filename: a.filename,
+      mime_type: a.mime_type,
+    }));
     setInput("");
+    setPendingAttachments([]);
     const userMsg: ChatMessageItem = {
       id: `temp-u-${Date.now()}`,
       role: "user",
       content: q,
       citations: [],
+      attachments: attachmentsToSend,
     };
     const assistantMsgId = `temp-a-${Date.now()}`;
     const assistantPlaceholder: ChatMessageItem = {
@@ -566,6 +781,8 @@ export function ChatWorkspace({
             conversation_id: conversationId ?? null,
             detail_mode: detailMode,
             mode: detailMode,
+            answer_mode: answerMode,
+            attachments: attachmentsToSend,
           }),
           signal: controller.signal,
         });
@@ -638,6 +855,8 @@ export function ChatWorkspace({
                         ...m,
                         id: payload.message_id,
                         model_name: payload.model_name,
+                        verification_status: payload.verification_status,
+                        answer_mode: payload.answer_mode,
                         debug_info: payload.debug_info,
                       }
                     : m
@@ -812,9 +1031,35 @@ export function ChatWorkspace({
                 <h1 className="truncate text-sm font-semibold sm:text-base">
                   {detailQuery.data?.title || "Enterprise AI Chat"}
                 </h1>
-                <Badge variant="info" className="hidden sm:inline-flex text-[10px]">
-                  Document-Grounded
-                </Badge>
+                <div
+                  className="hidden sm:inline-flex items-center rounded-lg border border-border bg-surface-subtle p-0.5 text-[11px]"
+                  title="Documents only enforces strict cited answers; Documents + general knowledge clearly labels outside knowledge without inventing citations."
+                >
+                  <button
+                    type="button"
+                    onClick={() => setAnswerMode("ground_only")}
+                    className={cn(
+                      "rounded-md px-2 py-0.5 font-medium transition-colors",
+                      answerMode === "ground_only"
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    Documents only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAnswerMode("general_knowledge")}
+                    className={cn(
+                      "rounded-md px-2 py-0.5 font-medium transition-colors",
+                      answerMode === "general_knowledge"
+                        ? "bg-amber-500/20 text-amber-800 dark:text-amber-200 shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    Documents + general knowledge
+                  </button>
+                </div>
               </div>
 
               {conversationId && (
@@ -899,6 +1144,7 @@ export function ChatWorkspace({
                     key={m.id}
                     message={m}
                     onSelectCitation={(c) => setActiveCitation(c)}
+                    onPromoteAttachment={handlePromoteAttachment}
                     onFeedback={(messageId, rating) =>
                       setFeedbackModal({ messageId, rating })
                     }
@@ -919,13 +1165,89 @@ export function ChatWorkspace({
               </div>
             )}
 
+            {pendingAttachments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-border/60 bg-surface-subtle/50 px-3 py-2 text-xs">
+                {pendingAttachments.map((att) => (
+                  <div
+                    key={att.storage_key}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1"
+                  >
+                    <Paperclip className="h-3 w-3 text-primary" aria-hidden="true" />
+                    <span className="max-w-[140px] truncate font-medium">{att.filename}</span>
+                    <button
+                      type="button"
+                      onClick={() => handlePromoteAttachment(att.storage_key, att.filename)}
+                      className="text-[11px] font-medium text-primary hover:underline"
+                      title="Add this image to your indexed knowledge base"
+                    >
+                      Add to KB
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${att.filename}`}
+                      onClick={() =>
+                        setPendingAttachments((prev) =>
+                          prev.filter((p) => p.storage_key !== att.storage_key)
+                        )
+                      }
+                      className="rounded-full p-0.5 text-muted-foreground hover:text-destructive"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 sendQuestion(input);
               }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                if (e.dataTransfer.files?.length) {
+                  e.preventDefault();
+                  handleAttachFiles(e.dataTransfer.files);
+                }
+              }}
               className="flex flex-wrap items-center gap-2 border-t border-border/80 bg-card p-3"
             >
+              <input
+                ref={attInputRef}
+                type="file"
+                multiple
+                accept=".png,.jpg,.jpeg,.webp"
+                className="sr-only"
+                onChange={(e) => {
+                  handleAttachFiles(e.target.files);
+                  e.currentTarget.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                className="shrink-0"
+                disabled={streaming || uploadingAttachment || pendingAttachments.length >= 3}
+                onClick={() => attInputRef.current?.click()}
+                aria-label="Attach image"
+                title="Attach up to 3 images (5 MB max each)"
+              >
+                <Paperclip className="h-4 w-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                className="shrink-0"
+                disabled={streaming}
+                onClick={() => setQrScannerOpen(true)}
+                aria-label="Scan QR code"
+                title="Scan a QR code from camera or image"
+              >
+                <QrCode className="h-4 w-4" />
+              </Button>
               <Button
                 type="button"
                 variant={detailMode === "detailed" ? "default" : "outline"}
@@ -949,9 +1271,20 @@ export function ChatWorkspace({
               <Input
                 aria-label="Ask a question about your documents"
                 className="min-w-0 flex-1"
-                placeholder="Ask a question about your documents..."
+                placeholder={
+                  answerMode === "general_knowledge"
+                    ? "Ask using documents + general knowledge..."
+                    : "Ask a question about your documents..."
+                }
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData.files || []);
+                  if (files.some((f) => f.type.startsWith("image/"))) {
+                    e.preventDefault();
+                    handleAttachFiles(files);
+                  }
+                }}
                 disabled={streaming}
               />
               {streaming ? (
@@ -992,7 +1325,9 @@ export function ChatWorkspace({
           title={activeCitation?.filename || "Citation"}
           subtitle={
             activeCitation
-              ? `Page ${activeCitation.page} · Score ${activeCitation.score}`
+              ? `Page ${activeCitation.page} · Score ${activeCitation.score}${
+                  activeCitation.source_type ? ` · ${activeCitation.source_type}` : ""
+                }`
               : undefined
           }
           className="max-w-lg"
@@ -1000,24 +1335,67 @@ export function ChatWorkspace({
           {activeCitation && (
             <div className="flex h-full flex-col gap-3">
               <div className="max-h-32 overflow-y-auto rounded-lg border border-border bg-surface-subtle p-3 text-xs text-foreground leading-relaxed">
+                {activeCitation.caption && (
+                  <p className="mb-1 font-medium text-primary">{activeCitation.caption}</p>
+                )}
                 {activeCitation.snippet}
               </div>
-              <div className="flex-1 min-h-[340px]">
-                <DocumentViewer
-                  documentId={activeCitation.document_id}
-                  filename={activeCitation.filename}
-                  mime="application/pdf"
-                  pageCount={
-                    citationDocQuery.data?.extracted_pages?.length || activeCitation.page
-                  }
-                  initialPage={activeCitation.page}
-                  highlightText={activeCitation.snippet}
-                  extractedPages={citationDocQuery.data?.extracted_pages || []}
-                />
-              </div>
+              {activeCitation.source_type === "attachment" ? (
+                <div className="rounded-lg border border-border bg-surface-subtle/60 p-4 text-xs text-muted-foreground space-y-2">
+                  <p className="font-medium text-foreground">Chat Attachment Evidence</p>
+                  <p>
+                    This snippet was extracted directly from your attached image (
+                    {activeCitation.filename}). You can promote it to your indexed knowledge base
+                    under the message above.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex-1 min-h-[340px]">
+                  <DocumentViewer
+                    documentId={activeCitation.document_id}
+                    filename={activeCitation.filename}
+                    mime="application/pdf"
+                    pageCount={
+                      citationDocQuery.data?.extracted_pages?.length || activeCitation.page
+                    }
+                    initialPage={activeCitation.page}
+                    highlightText={activeCitation.snippet}
+                    highlightBbox={activeCitation.bbox}
+                    sourceType={activeCitation.source_type}
+                    extractedPages={citationDocQuery.data?.extracted_pages || []}
+                    onShareQr={() => setShareCitationQr(activeCitation)}
+                  />
+                </div>
+              )}
             </div>
           )}
         </Drawer>
+
+        <QrScannerDialog
+          open={qrScannerOpen}
+          onClose={() => setQrScannerOpen(false)}
+          onAskAbout={(qrPayload) => {
+            setQrScannerOpen(false);
+            setInput((prev) =>
+              prev ? `${prev}\n${qrPayload}` : `Explain this QR code payload: ${qrPayload}`
+            );
+          }}
+        />
+
+        <QrShareDialog
+          open={Boolean(shareCitationQr)}
+          onClose={() => setShareCitationQr(null)}
+          title={
+            shareCitationQr
+              ? `${shareCitationQr.filename} (Page ${shareCitationQr.page})`
+              : "Citation"
+          }
+          deepLinkPath={
+            shareCitationQr
+              ? `/documents?doc=${shareCitationQr.document_id}&page=${shareCitationQr.page}`
+              : "/documents"
+          }
+        />
 
         {/* Rename Conversation Dialog */}
         <Dialog
