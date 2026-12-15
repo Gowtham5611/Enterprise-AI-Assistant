@@ -49,6 +49,16 @@ resource "aws_lambda_layer_version" "media" {
   compatible_architectures = ["arm64"]
 }
 
+resource "aws_lambda_layer_version" "agent" {
+  layer_name               = "${local.name_prefix}-agent"
+  filename                 = var.artifacts_bucket == "" ? "${local.lambda_builds_dir}/agent_layer.zip" : null
+  s3_bucket                = var.artifacts_bucket != "" ? var.artifacts_bucket : null
+  s3_key                   = var.artifacts_bucket != "" ? "artifacts/agent_layer.zip" : null
+  source_code_hash         = try(filebase64sha256("${local.lambda_builds_dir}/agent_layer.zip"), null)
+  compatible_runtimes      = ["python3.11"]
+  compatible_architectures = ["arm64"]
+}
+
 # 1. FastAPI ASGI Lambda (Mangum + Function URL)
 resource "aws_lambda_function" "api" {
   function_name    = "${local.name_prefix}-api"
@@ -159,7 +169,7 @@ resource "aws_lambda_function" "report_worker" {
   s3_bucket        = var.artifacts_bucket != "" ? var.artifacts_bucket : null
   s3_key           = var.artifacts_bucket != "" ? "artifacts/report_worker.zip" : null
   source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/report_worker.zip"), null)
-  layers           = [aws_lambda_layer_version.deps.arn]
+  layers           = [aws_lambda_layer_version.deps.arn, aws_lambda_layer_version.agent.arn]
   memory_size      = 1024
   timeout          = 900
 
