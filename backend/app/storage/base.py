@@ -5,7 +5,17 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-PRESIGNED_ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".txt"}
+PRESIGNED_ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".txt",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+}
 
 
 class StorageBackend(ABC):

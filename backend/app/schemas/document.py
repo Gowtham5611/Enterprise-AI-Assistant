@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -36,7 +36,7 @@ class DocumentOut(BaseModel):
     tags: list[str]
     folder: str
     page_count: int
-    coverage_report: dict[str, int] | None = None
+    coverage_report: dict[str, Any] | None = None
     error: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -71,6 +71,10 @@ class DocumentPageOut(BaseModel):
     page: int
     section_title: str | None = None
     text: str
+    preview_image_key: str | None = None
+    page_width: float | None = None
+    page_height: float | None = None
+    tables: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PresignedUploadRequest(BaseModel):

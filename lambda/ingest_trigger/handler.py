@@ -11,7 +11,17 @@ from typing import Any
 
 import boto3
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".txt"}
+ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".txt",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+}
 MAX_FILE_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 _sqs_client: Any = None
 
@@ -42,8 +52,13 @@ def _infer_content_type(ext: str) -> str:
     mapping = {
         ".pdf": "application/pdf",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ".txt": "text/plain",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
     }
     return mapping.get(ext, "application/octet-stream")
 
@@ -67,8 +82,8 @@ def handler(
         key = urllib.parse.unquote_plus(raw_key)
         size = int(s3_info.get("object", {}).get("size") or 0)
 
-        if not key.startswith("uploads/"):
-            skipped.append({"key": key, "reason": "outside uploads/ prefix"})
+        if not key.startswith("uploads/") or key.startswith("uploads/chat/"):
+            skipped.append({"key": key, "reason": "outside document uploads/ prefix"})
             continue
 
         ext = Path(key).suffix.lower()

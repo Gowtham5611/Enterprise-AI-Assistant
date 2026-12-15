@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 
 os.environ.setdefault("ALLOW_LOCAL_FALLBACKS", "true")
 os.environ.setdefault("LLM_PROVIDER", "mock")
+os.environ.setdefault("MINIO_ENDPOINT", "local")
 
 import fakeredis.aioredis
 import pytest

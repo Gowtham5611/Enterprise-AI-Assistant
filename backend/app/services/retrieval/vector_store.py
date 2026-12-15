@@ -54,9 +54,12 @@ class RetrievedChunk:
     department: str
     visibility: str
     chunk_type: str = "content"
+    source_type: str = "text"
     is_placeholder: bool = False
     doc_version: str | None = None
     image_path: str | None = None
+    image_key: str | None = None
+    caption: str | None = None
     bbox: list[float] | None = None
 
 
@@ -148,6 +151,7 @@ def ensure_collection(vector_size: int = 384) -> str:
             "allowed_roles",
             "owner_id",
             "chunk_type",
+            "source_type",
             "text_hash",
         ):
             client.create_payload_index(
@@ -378,10 +382,13 @@ async def upsert_document_chunks(
                         "allowed_roles": chunk.allowed_roles,
                         "owner_id": chunk.owner_id,
                         "chunk_type": chunk.chunk_type,
+                        "source_type": chunk.source_type,
                         "is_placeholder": chunk.is_placeholder,
                         "doc_version": chunk.doc_version,
                         "doc_hash": doc_hash,
                         "image_path": chunk.image_path,
+                        "image_key": chunk.image_key,
+                        "caption": chunk.caption,
                         "bbox": chunk.bbox,
                     },
                 )
@@ -459,9 +466,12 @@ def _point_to_hit(point: Any) -> RetrievedChunk:
         department=str(payload.get("department", "")),
         visibility=str(payload.get("visibility", "private")),
         chunk_type=str(payload.get("chunk_type", "content")),
+        source_type=str(payload.get("source_type", "text")),
         is_placeholder=bool(payload.get("is_placeholder", False)),
         doc_version=payload.get("doc_version"),
         image_path=payload.get("image_path"),
+        image_key=payload.get("image_key"),
+        caption=payload.get("caption"),
         bbox=payload.get("bbox"),
     )
 

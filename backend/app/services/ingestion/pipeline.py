@@ -210,18 +210,150 @@ async def ingest_document(
             )
             chunks.extend(extra_chunks)
             ocr_pages_count = sum(1 for p in pages if getattr(p, "used_ocr", False))
-            doc.coverage_report = {
-                "pages": len(pages),
-                "chunks": len(chunks),
-                "tables": cov_counts["tables"],
-                "figures_analysed": 0,
-                "kv_records": cov_counts["kv_records"],
-                "ocr_pages": ocr_pages_count,
-            }
 
             from app.config import get_settings
 
             cfg = get_settings()
+
+            # Multimodal pass (image files, scanned PDF pages, figures/charts, DOCX/PPTX media, QR)
+            mm_figures_analyzed = 0
+            mm_items_total = 0
+            mm_qr_count = 0
+            mm_remaining: list[dict[str, object]] = []
+            try:
+                from app.services.ingestion.multimodal import run_multimodal_extraction
+                from app.services.job_store import get_job_store
+                from app.services.queue_backend import get_queue_backend
+                from app.services.quotas import (
+                    get_user_quota_summary,
+                    record_image_analysis_usage,
+                )
+                from app.services.retrieval.embed_limiter import RateLimitBudgetTimeoutError
+
+                vision_budget = cfg.MAX_VISION_ITEMS_PER_DOC
+                if vision_budget > 0:
+                    try:
+                        owner_res = await db.execute(
+                            select(Document.owner_id).where(Document.id == doc.id)
+                        )
+                        _ = owner_res
+                        from app.db.models import User as _User
+
+                        owner_obj = (
+                            await db.execute(select(_User).where(_User.id == doc.owner_id))
+                        ).scalar_one_or_none()
+                        if owner_obj is not None:
+                            qsum = await get_user_quota_summary(db, owner_obj)
+                            rem_quota = max(
+                                0, qsum.daily_image_analyses - qsum.image_analyses_today
+                            )
+                            vision_budget = min(vision_budget, rem_quota)
+                    except Exception:
+                        pass
+
+                async def _on_vision_progress(done_v: int, total_v: int) -> None:
+                    doc.status = "processing"
+                    doc.stage = f"Analyzing images {done_v} of {total_v}"
+                    doc.progress_percent = min(64, 48 + int(15 * (done_v / max(1, total_v))))
+                    await db.commit()
+
+                try:
+                    mm_out = await run_multimodal_extraction(
+                        raw_bytes,
+                        document_id=str(doc.id),
+                        filename=doc.filename,
+                        mime=doc.mime,
+                        department=doc.department,
+                        visibility=doc.visibility,
+                        allowed_roles=allowed_roles,
+                        owner_id=str(doc.owner_id),
+                        start_chunk_index=len(chunks),
+                        max_vision_items=vision_budget,
+                        deadline_monotonic=deadline_monotonic,
+                        on_vision_progress=_on_vision_progress,
+                    )
+                except RateLimitBudgetTimeoutError as wait_exc:
+                    if continuation < cfg.INGEST_MAX_CONTINUATIONS:
+                        get_queue_backend().enqueue_ingest(
+                            {
+                                "document_id": document_id,
+                                "bucket": cfg.S3_BUCKET,
+                                "key": doc.storage_key,
+                                "continuation": continuation + 1,
+                            },
+                            delay_seconds=cfg.INGEST_CONTINUATION_DELAY_SECONDS,
+                        )
+                        doc.status = "processing"
+                        doc.stage = "Waiting for the vision service, resuming automatically"
+                        doc.error = None
+                        await db.commit()
+                        await get_job_store().update_job(
+                            document_id,
+                            job_type="ingest",
+                            document_id=document_id,
+                            status="PROCESSING",
+                            stage=doc.stage,
+                            progress_percent=doc.progress_percent,
+                        )
+                        logger.info(
+                            "vision_continuation_scheduled",
+                            document_id=document_id,
+                            continuation=continuation + 1,
+                            reason=str(wait_exc)[:180],
+                        )
+                        return "continued"
+                    raise RuntimeError(
+                        "Automatic continuation limit reached while waiting on vision rate limits"
+                    ) from wait_exc
+
+                if mm_out.chunks:
+                    chunks.extend(mm_out.chunks)
+                mm_figures_analyzed = mm_out.vision_items_analyzed
+                mm_items_total = mm_out.vision_items_total
+                mm_qr_count = mm_out.qr_count
+                mm_remaining = list(mm_out.remaining_items)
+
+                if mm_figures_analyzed > 0:
+                    await record_image_analysis_usage(
+                        db, doc.owner_id, count=mm_figures_analyzed
+                    )
+
+                updated_pages = list(doc.extracted_pages or [])
+                for p_entry in updated_pages:
+                    pno = int(p_entry.get("page", 1))
+                    if pno in mm_out.page_previews:
+                        p_entry.update(mm_out.page_previews[pno])
+                    if pno in mm_out.ocr_text_by_page and not p_entry.get("text"):
+                        p_entry["text"] = mm_out.ocr_text_by_page[pno][:8000]
+                    if pno in mm_out.extracted_tables:
+                        p_entry["tables"] = mm_out.extracted_tables[pno]
+                doc.extracted_pages = updated_pages
+            except Exception as mm_exc:
+                if "continuation" in str(mm_exc).lower():
+                    raise
+                logger.warning(
+                    "multimodal_extraction_skipped",
+                    document_id=document_id,
+                    error=str(mm_exc)[:240],
+                )
+
+            doc.coverage_report = {
+                "pages": len(pages),
+                "chunks": len(chunks),
+                "tables": cov_counts["tables"]
+                + sum(
+                    len(p.get("tables", []))
+                    for p in (doc.extracted_pages or [])
+                    if isinstance(p, dict)
+                ),
+                "figures_analysed": mm_figures_analyzed,
+                "vision_items_total": mm_items_total,
+                "vision_items_analyzed": mm_figures_analyzed,
+                "vision_remaining_items": mm_remaining,
+                "qr_codes_found": mm_qr_count,
+                "kv_records": cov_counts["kv_records"],
+                "ocr_pages": ocr_pages_count,
+            }
             if cfg.CONTEXTUAL_RETRIEVAL:
                 from app.services.ingestion.contextual import contextualize_chunks
 

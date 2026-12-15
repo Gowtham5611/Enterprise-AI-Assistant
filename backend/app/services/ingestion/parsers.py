@@ -503,15 +503,48 @@ def parse_text(data: bytes) -> list[ParsedPage]:
     return pages
 
 
+def parse_pptx(data: bytes) -> list[ParsedPage]:
+    """Extract slide text and tables from a PPTX archive using standard XML parsing."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    pages: list[ParsedPage] = []
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        slide_names = [
+            n
+            for n in zf.namelist()
+            if re.match(r"^ppt/slides/slide\d+\.xml$", n)
+        ]
+        slide_names.sort(
+            key=lambda n: int(re.search(r"slide(\d+)\.xml$", n).group(1))  # type: ignore[union-attr]
+        )
+        for idx, sname in enumerate(slide_names, start=1):
+            raw_xml = zf.read(sname)
+            root = ET.fromstring(raw_xml)
+            texts = [
+                elem.text.strip()
+                for elem in root.iter()
+                if elem.tag.endswith("}t") and elem.text and elem.text.strip()
+            ]
+            slide_text = "\n".join(texts).strip()
+            title = texts[0][:120] if texts else f"Slide {idx}"
+            pages.append(ParsedPage(page_number=idx, text=slide_text, section_title=title))
+    return pages or [ParsedPage(page_number=1, text="", section_title="Slide 1")]
+
+
 def parse_document(
     data: bytes, filename: str, mime: str, on_page: Any | None = None
 ) -> list[ParsedPage]:
     """Dispatch document parsing by file extension or MIME type."""
     ext = Path(filename).suffix.lower()
+    if ext in {".png", ".jpg", ".jpeg", ".webp"} or mime.startswith("image/"):
+        return [ParsedPage(page_number=1, text="", section_title=filename)]
     if ext == ".pdf" or mime == "application/pdf":
         return parse_pdf(data, on_page=on_page)
     if ext == ".docx" or "wordprocessingml" in mime:
         return parse_docx(data)
+    if ext == ".pptx" or "presentationml" in mime:
+        return parse_pptx(data)
     if ext in {".xlsx", ".xls"} or "spreadsheetml" in mime:
         return parse_xlsx(data)
     if ext == ".csv" or mime == "text/csv":

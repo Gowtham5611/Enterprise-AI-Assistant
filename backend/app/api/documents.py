@@ -34,20 +34,39 @@ from app.services.quotas import enforce_document_quota
 router = APIRouter(prefix="/documents", tags=["documents"])
 logger = get_logger(__name__)
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".csv", ".txt", ".md"}
+ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".xls",
+    ".csv",
+    ".txt",
+    ".md",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 MAX_ZIP_RATIO = 100
 
 
 def validate_file_magic_and_safety(data: bytes, ext: str, filename: str) -> None:
     """Validate uploaded file bytes by magic signature and protect against zip bombs."""
+    if ext in IMAGE_EXTENSIONS:
+        from app.services.ingestion.images import sanitize_and_render_image
+
+        sanitize_and_render_image(data, ext=ext, filename=filename)
+        return
     if ext == ".pdf":
         if not data.startswith(b"%PDF-"):
             raise AppError(
                 f"File '{filename}' does not have a valid PDF signature",
                 code="INVALID_FILE_SIGNATURE",
             )
-    elif ext in {".docx", ".xlsx"}:
+    elif ext in {".docx", ".xlsx", ".pptx"}:
         if not data.startswith(b"PK\x03\x04"):
             raise AppError(
                 f"File '{filename}' does not have a valid Office OpenXML signature",
@@ -191,9 +210,14 @@ async def upload_documents(
         data = await upload.read()
         if len(data) == 0:
             raise AppError(f"File '{safe_name}' is empty", code="EMPTY_FILE")
-        if len(data) > max_bytes:
+        max_file_bytes = (
+            min(max_bytes, settings.IMAGE_UPLOAD_MAX_SIZE_MB * 1024 * 1024)
+            if ext in IMAGE_EXTENSIONS
+            else max_bytes
+        )
+        if len(data) > max_file_bytes:
             raise AppError(
-                f"File '{safe_name}' exceeds {settings.UPLOAD_MAX_SIZE_MB} MB limit",
+                f"File '{safe_name}' exceeds {max_file_bytes // (1024 * 1024)} MB limit",
                 code="FILE_TOO_LARGE",
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             )
@@ -353,6 +377,8 @@ async def create_presigned_upload_url(
     max_mb = (
         settings.CLOUD_UPLOAD_MAX_SIZE_MB if settings.is_aws_mode else settings.UPLOAD_MAX_SIZE_MB
     )
+    if ext in IMAGE_EXTENSIONS:
+        max_mb = min(max_mb, settings.IMAGE_UPLOAD_MAX_SIZE_MB)
     max_bytes = max_mb * 1024 * 1024
     if payload.size_bytes > max_bytes:
         raise AppError(
@@ -472,9 +498,12 @@ async def confirm_presigned_upload(
         ) from exc
 
     obj_size = int(meta.get("size", 0) or 0)
+    ext = Path(doc.filename).suffix.lower()
     max_mb = (
         settings.CLOUD_UPLOAD_MAX_SIZE_MB if settings.is_aws_mode else settings.UPLOAD_MAX_SIZE_MB
     )
+    if ext in IMAGE_EXTENSIONS:
+        max_mb = min(max_mb, settings.IMAGE_UPLOAD_MAX_SIZE_MB)
     if obj_size <= 0 or obj_size > max_mb * 1024 * 1024:
         raise AppError(
             f"Uploaded file size ({obj_size} bytes) is invalid or exceeds {max_mb} MB limit",
@@ -784,6 +813,84 @@ async def get_document_pages(
     return [DocumentPageOut(**p) for p in (doc.extracted_pages or [])]
 
 
+@router.post("/{doc_id}/analyze-more", response_model=DocumentOut)
+async def analyze_more_document_images(
+    doc_id: uuid.UUID,
+    max_items: int = Query(default=15, ge=1, le=30),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentOut:
+    """Analyze additional skipped visual items for an indexed document within user quotas."""
+    from app.config import get_settings
+    from app.services.ingestion.multimodal import run_multimodal_extraction
+    from app.services.quotas import enforce_image_analysis_quota, record_image_analysis_usage
+    from app.services.retrieval.vector_store import upsert_document_chunks
+
+    doc = await _get_doc_or_404(db, doc_id)
+    if current_user.role != "admin" and doc.owner_id != current_user.id:
+        raise ForbiddenError(
+            "Only the document owner or an admin can run additional visual analysis"
+        )
+
+    cov = dict(doc.coverage_report or {})
+    remaining_raw = list(cov.get("vision_remaining_items") or [])
+    if not remaining_raw:
+        return _doc_to_out(doc)
+
+    target_batch = remaining_raw[:max_items]
+    await enforce_image_analysis_quota(db, current_user, requested_items=len(target_batch))
+
+    target_ids = {str(item.get("item_id", "")) for item in target_batch if item.get("item_id")}
+    allowed_roles: list[str] = []
+    for entry in doc.access_entries or []:
+        if entry.role:
+            allowed_roles.append(entry.role)
+        if entry.user_id:
+            allowed_roles.append(str(entry.user_id))
+
+    raw_bytes = storage.download_bytes(doc.storage_key)
+    start_idx = int(cov.get("chunks", 0))
+    mm_out = await run_multimodal_extraction(
+        raw_bytes,
+        document_id=str(doc.id),
+        filename=doc.filename,
+        mime=doc.mime,
+        department=doc.department,
+        visibility=doc.visibility,
+        allowed_roles=allowed_roles,
+        owner_id=str(doc.owner_id),
+        start_chunk_index=start_idx,
+        max_vision_items=len(target_ids),
+        specific_item_ids=target_ids,
+    )
+
+    if mm_out.chunks:
+        settings = get_settings()
+        doc_sig = f"{doc.content_hash or doc.id}:{settings.EMBEDDING_MODEL}"
+        await upsert_document_chunks(
+            db,
+            doc.id,
+            mm_out.chunks,
+            doc_hash=doc_sig,
+            clear_existing=False,
+        )
+    if mm_out.vision_items_analyzed > 0:
+        await record_image_analysis_usage(
+            db, current_user.id, count=mm_out.vision_items_analyzed
+        )
+
+    analyzed_now = mm_out.vision_items_analyzed
+    cov["vision_items_analyzed"] = int(cov.get("vision_items_analyzed", 0)) + analyzed_now
+    cov["figures_analysed"] = int(cov.get("figures_analysed", 0)) + analyzed_now
+    cov["chunks"] = int(cov.get("chunks", 0)) + len(mm_out.chunks)
+    cov["vision_remaining_items"] = [
+        item for item in remaining_raw if str(item.get("item_id", "")) not in target_ids
+    ]
+    doc.coverage_report = cov
+    await db.commit()
+    return _doc_to_out(await _get_doc_or_404(db, doc.id))
+
+
 @router.get("/{doc_id}/figures/{figure_name}")
 async def get_document_figure(
     doc_id: uuid.UUID,
@@ -791,7 +898,7 @@ async def get_document_figure(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Serve a cropped PDF figure/table PNG for authorized users."""
+    """Serve a cropped PDF/document figure image for authorized users."""
     from pathlib import Path
 
     from app.services.ingestion.multimodal import FIGURES_ROOT
@@ -801,6 +908,13 @@ async def get_document_figure(
         raise ForbiddenError("You do not have permission to view this document")
 
     safe_fig = Path(figure_name).name
+    derived_key = f"derived/{doc.id}/figures/{safe_fig}"
+    try:
+        blob = storage.download_bytes(derived_key)
+        media = "image/webp" if safe_fig.endswith(".webp") else "image/png"
+        return Response(content=blob, media_type=media)
+    except Exception:
+        pass
     fig_path = FIGURES_ROOT / str(doc.id) / safe_fig
     if not fig_path.is_file():
         raise NotFoundError("Figure not found")

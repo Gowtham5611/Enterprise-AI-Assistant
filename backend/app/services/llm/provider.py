@@ -80,6 +80,15 @@ class OllamaProvider(LLMProvider):
     async def stream_generate(
         self, system_prompt: str, user_prompt: str
     ) -> AsyncGenerator[str, None]:
+        import asyncio
+
+        from app.services.retrieval.embed_limiter import (
+            estimate_tokens_for_texts,
+            get_llm_rate_limiter,
+        )
+
+        est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
+        await asyncio.to_thread(get_llm_rate_limiter().acquire, est_tokens, is_query=True)
         async with (
             httpx.AsyncClient(timeout=120.0) as client,
             client.stream(
@@ -125,13 +134,19 @@ class OpenAIProvider(LLMProvider):
         import random
 
         from app.services.retrieval.embed_limiter import (
+            estimate_tokens_for_texts,
             extract_retry_delay_seconds,
+            get_llm_rate_limiter,
             is_rate_limit_error,
         )
 
+        est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
         last_exc: Exception | None = None
         for attempt in range(4):
             try:
+                await asyncio.to_thread(
+                    get_llm_rate_limiter().acquire, est_tokens, is_query=True
+                )
                 async with httpx.AsyncClient(timeout=90.0) as client:
                     res = await client.post(
                         self.endpoint_url,
@@ -182,6 +197,15 @@ class OpenAIProvider(LLMProvider):
     async def stream_generate(
         self, system_prompt: str, user_prompt: str
     ) -> AsyncGenerator[str, None]:
+        import asyncio
+
+        from app.services.retrieval.embed_limiter import (
+            estimate_tokens_for_texts,
+            get_llm_rate_limiter,
+        )
+
+        est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
+        await asyncio.to_thread(get_llm_rate_limiter().acquire, est_tokens, is_query=True)
         async with (
             httpx.AsyncClient(timeout=90.0) as client,
             client.stream(
@@ -230,11 +254,15 @@ class GeminiProvider(LLMProvider):
         from google.genai import types
 
         from app.services.retrieval.embed_limiter import (
+            estimate_tokens_for_texts,
             extract_retry_delay_seconds,
+            get_llm_rate_limiter,
             is_rate_limit_error,
         )
 
         def _call() -> str:
+            est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
+            get_llm_rate_limiter().acquire(est_tokens, is_query=True)
             client = genai.Client(api_key=self.api_key)
             resp = client.models.generate_content(
                 model=self.model_name,
@@ -273,11 +301,18 @@ class GeminiProvider(LLMProvider):
         from google import genai
         from google.genai import types
 
+        from app.services.retrieval.embed_limiter import (
+            estimate_tokens_for_texts,
+            get_llm_rate_limiter,
+        )
+
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 
         def _worker() -> None:
             try:
+                est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
+                get_llm_rate_limiter().acquire(est_tokens, is_query=True)
                 client = genai.Client(api_key=self.api_key)
                 stream = client.models.generate_content_stream(
                     model=self.model_name,

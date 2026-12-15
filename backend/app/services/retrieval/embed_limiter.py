@@ -1,4 +1,4 @@
-"""Shared embedding token-rate limiter, retry-hint parser, and UI-safe error mapper."""
+"""Shared provider rate limiter (RPM & TPM), retry-hint parser, and UI-safe error mapper."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class RateLimitBudgetTimeoutError(RuntimeError):
 
 
 def estimate_tokens_for_texts(texts: list[str]) -> int:
-    """Estimate embedding input tokens conservatively using ~3.5 characters per token."""
+    """Estimate input tokens conservatively using ~3.5 characters per token."""
     total_chars = sum(len(t or "") for t in texts)
     if total_chars <= 0:
         return 1
@@ -108,6 +108,8 @@ def sanitize_provider_error(exc_or_msg: Exception | str | None) -> str | None:
     if not raw:
         return None
     low = raw.lower()
+    if "decompression" in low or "pixel" in low:
+        return "Uploaded image dimensions exceed safety limits and could not be processed."
     if "continuation" in low:
         return (
             "Document processing reached the automatic continuation limit due to provider "
@@ -115,7 +117,7 @@ def sanitize_provider_error(exc_or_msg: Exception | str | None) -> str | None:
         )
     if any(tok in low for tok in ("429", "resource_exhausted", "rate limit", "tokens per minute")):
         return (
-            "Waiting for the embedding provider rate limit delayed processing; "
+            "Waiting for provider rate limits delayed processing; "
             "click Retry to resume from saved progress."
         )
     if any(tok in low for tok in ("timeout", "timed out")):
@@ -128,16 +130,18 @@ def sanitize_provider_error(exc_or_msg: Exception | str | None) -> str | None:
     return "Document processing encountered an error; click Retry to resume."
 
 
-class EmbeddingRateLimiter:
-    """Per-UTC-minute shared token budget limiter (DynamoDB, Redis, or in-memory)."""
+class ProviderRateLimiter:
+    """Per-UTC-minute shared RPM + TPM limiter backed by DynamoDB, Redis, or memory."""
 
     _mem_lock = threading.Lock()
-    _mem_buckets: dict[int, int] = {}
+    _mem_buckets: dict[tuple[str, int], int] = {}
 
     def __init__(
         self,
         *,
+        scope: str = "embed",
         tpm_budget: int | None = None,
+        rpm_budget: int | None = None,
         query_reserve: int | None = None,
         table_name: str | None = None,
         dynamodb_client: Any | None = None,
@@ -145,13 +149,15 @@ class EmbeddingRateLimiter:
         use_dynamodb: bool | None = None,
     ) -> None:
         settings = get_settings()
+        self.scope = scope
         self.tpm_budget = (
             int(tpm_budget) if tpm_budget is not None else settings.GEMINI_EMBED_TPM_BUDGET
         )
+        self.rpm_budget = int(rpm_budget) if rpm_budget is not None else 0
         self.query_reserve = (
             int(query_reserve)
             if query_reserve is not None
-            else settings.GEMINI_EMBED_QUERY_RESERVE
+            else (settings.GEMINI_EMBED_QUERY_RESERVE if scope == "embed" else 0)
         )
         self.table_name = (
             table_name or settings.DYNAMODB_RATELIMIT_TABLE or settings.DYNAMODB_CACHE_TABLE
@@ -190,21 +196,23 @@ class EmbeddingRateLimiter:
             )
         return self._dynamodb
 
-    def _try_reserve_memory(self, minute_bucket: int, charge: int, cap: int) -> bool:
+    def _try_reserve_memory(
+        self, key_prefix: str, minute_bucket: int, charge: int, cap: int
+    ) -> bool:
         with self._mem_lock:
-            stale = [b for b in self._mem_buckets if b < minute_bucket - 2]
-            for b in stale:
-                del self._mem_buckets[b]
-            cur = self._mem_buckets.get(minute_bucket, 0)
+            stale = [k for k in self._mem_buckets if k[1] < minute_bucket - 2]
+            for k in stale:
+                del self._mem_buckets[k]
+            cur = self._mem_buckets.get((key_prefix, minute_bucket), 0)
             if cur + charge > cap:
                 return False
-            self._mem_buckets[minute_bucket] = cur + charge
+            self._mem_buckets[(key_prefix, minute_bucket)] = cur + charge
             return True
 
     def _try_reserve_dynamodb(
-        self, minute_bucket: int, charge: int, cap: int, now_epoch: int
+        self, key_prefix: str, minute_bucket: int, charge: int, cap: int, now_epoch: int
     ) -> bool:
-        key = f"embed_tpm:{minute_bucket}"
+        key = f"{key_prefix}:{minute_bucket}"
         max_before = max(0, cap - charge)
         client = self._get_ddb_client()
         try:
@@ -227,11 +235,13 @@ class EmbeddingRateLimiter:
                 exc
             ):
                 return False
-            logger.warning("embed_limiter_dynamodb_fallback", error=str(exc))
-            return self._try_reserve_memory(minute_bucket, charge, cap)
+            logger.warning("provider_limiter_dynamodb_fallback", scope=self.scope, error=str(exc))
+            return self._try_reserve_memory(key_prefix, minute_bucket, charge, cap)
 
-    def _try_reserve_redis(self, minute_bucket: int, charge: int, cap: int) -> bool:
-        key = f"embed_tpm:{minute_bucket}"
+    def _try_reserve_redis(
+        self, key_prefix: str, minute_bucket: int, charge: int, cap: int
+    ) -> bool:
+        key = f"{key_prefix}:{minute_bucket}"
         try:
             new_val = int(self._redis.incrby(key, charge))
             self._redis.expire(key, 120)
@@ -240,19 +250,33 @@ class EmbeddingRateLimiter:
                 return False
             return True
         except Exception as exc:
-            logger.warning("embed_limiter_redis_fallback", error=str(exc))
-            return self._try_reserve_memory(minute_bucket, charge, cap)
+            logger.warning("provider_limiter_redis_fallback", scope=self.scope, error=str(exc))
+            return self._try_reserve_memory(key_prefix, minute_bucket, charge, cap)
+
+    def _try_reserve_axis(
+        self, key_prefix: str, minute_bucket: int, charge: int, cap: int, now_epoch: int
+    ) -> bool:
+        if self._use_dynamodb:
+            return self._try_reserve_dynamodb(key_prefix, minute_bucket, charge, cap, now_epoch)
+        if self._redis is not None:
+            return self._try_reserve_redis(key_prefix, minute_bucket, charge, cap)
+        return self._try_reserve_memory(key_prefix, minute_bucket, charge, cap)
 
     def _try_reserve(self, minute_bucket: int, charge: int, cap: int, now_epoch: int) -> bool:
-        if self._use_dynamodb:
-            return self._try_reserve_dynamodb(minute_bucket, charge, cap, now_epoch)
-        if self._redis is not None:
-            return self._try_reserve_redis(minute_bucket, charge, cap)
-        return self._try_reserve_memory(minute_bucket, charge, cap)
+        """Backward-compatible single-axis token reservation + optional RPM guard."""
+        if self.rpm_budget > 0:
+            if not self._try_reserve_axis(
+                f"{self.scope}_rpm", minute_bucket, 1, max(1, self.rpm_budget), now_epoch
+            ):
+                return False
+        if self.tpm_budget <= 0:
+            return True
+        tpm_key = "embed_tpm" if self.scope == "embed" else f"{self.scope}_tpm"
+        return self._try_reserve_axis(tpm_key, minute_bucket, charge, cap, now_epoch)
 
     def acquire(
         self,
-        tokens: int,
+        tokens: int = 1,
         *,
         is_query: bool = False,
         deadline_monotonic: float | None = None,
@@ -262,13 +286,17 @@ class EmbeddingRateLimiter:
         sleep_fn: Callable[[float], None] = time.sleep,
         jitter_fn: Callable[[], float] | None = None,
     ) -> float:
-        """Reserve tokens in current UTC minute, sleeping until next minute boundary if full."""
-        cap = (
-            max(1, self.tpm_budget)
-            if is_query
-            else max(1, self.tpm_budget - max(0, self.query_reserve))
-        )
-        charge = max(1, min(int(tokens), cap))
+        """Reserve RPM + TPM budget in current UTC minute, sleeping until next minute if full."""
+        if self.tpm_budget <= 0:
+            cap = 1
+            charge = 1
+        else:
+            cap = (
+                max(1, self.tpm_budget)
+                if is_query
+                else max(1, self.tpm_budget - max(0, self.query_reserve))
+            )
+            charge = max(1, min(int(tokens), cap))
         waited_total = 0.0
 
         while True:
@@ -290,18 +318,30 @@ class EmbeddingRateLimiter:
             if on_wait is not None:
                 on_wait(wait_seconds)
             logger.info(
-                "embedding_rate_budget_wait",
+                "provider_rate_budget_wait",
+                scope=self.scope,
                 wait_seconds=round(wait_seconds, 2),
                 minute_bucket=minute_bucket,
                 charge=charge,
                 cap=cap,
+                rpm_budget=self.rpm_budget,
                 is_query=is_query,
             )
             sleep_fn(wait_seconds)
             waited_total += wait_seconds
 
 
+class EmbeddingRateLimiter(ProviderRateLimiter):
+    """Per-UTC-minute shared embedding token limiter (backward-compatible alias)."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("scope", "embed")
+        super().__init__(**kwargs)
+
+
 _shared_limiter: EmbeddingRateLimiter | None = None
+_shared_vision_limiter: ProviderRateLimiter | None = None
+_shared_llm_limiter: ProviderRateLimiter | None = None
 
 
 def get_embedding_rate_limiter() -> EmbeddingRateLimiter:
@@ -316,3 +356,43 @@ def set_embedding_rate_limiter(limiter: EmbeddingRateLimiter | None) -> None:
     """Override or reset the shared EmbeddingRateLimiter (used in tests)."""
     global _shared_limiter
     _shared_limiter = limiter
+
+
+def get_vision_rate_limiter() -> ProviderRateLimiter:
+    """Return a singleton shared ProviderRateLimiter for vision extraction calls."""
+    global _shared_vision_limiter
+    if _shared_vision_limiter is None:
+        s = get_settings()
+        _shared_vision_limiter = ProviderRateLimiter(
+            scope="vision",
+            rpm_budget=s.VISION_RPM_BUDGET,
+            tpm_budget=s.VISION_TPM_BUDGET,
+            query_reserve=0,
+        )
+    return _shared_vision_limiter
+
+
+def set_vision_rate_limiter(limiter: ProviderRateLimiter | None) -> None:
+    """Override or reset the shared vision rate limiter (used in tests)."""
+    global _shared_vision_limiter
+    _shared_vision_limiter = limiter
+
+
+def get_llm_rate_limiter() -> ProviderRateLimiter:
+    """Return a singleton shared ProviderRateLimiter for chat/helper LLM calls."""
+    global _shared_llm_limiter
+    if _shared_llm_limiter is None:
+        s = get_settings()
+        _shared_llm_limiter = ProviderRateLimiter(
+            scope="llm",
+            rpm_budget=s.LLM_RPM_BUDGET,
+            tpm_budget=s.LLM_TPM_BUDGET,
+            query_reserve=0,
+        )
+    return _shared_llm_limiter
+
+
+def set_llm_rate_limiter(limiter: ProviderRateLimiter | None) -> None:
+    """Override or reset the shared LLM rate limiter (used in tests)."""
+    global _shared_llm_limiter
+    _shared_llm_limiter = limiter

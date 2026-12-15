@@ -96,3 +96,12 @@
 2. **Zero SSRF on QR Payloads**: QR decoders are purely offline string parsers; decoded URLs are never fetched or resolved server-side.
 3. **Decompression Bombs & Metadata Scrubbing**: Pillow `MAX_IMAGE_PIXELS` enforced before pixel decode; EXIF/GPS stripped on stored/derived copies.
 4. **Neutral Error & Limit Phrasing**: All rate-limit messages, UI controls, quota responses, and documentation use neutral terminology (`usage limits`, `provider rate limits`).
+
+---
+
+## 6. Next (Deferred)
+- Native XLSX workbook formatting for extracted visual tables (CSV table export is enabled in v1.0.15).
+- Live Groq Vision integration tuning beyond unit/interface support (Gemini Vision + deterministic mock active in v1.0.15).
+- Adaptive perceptual-hash clustering thresholds across multi-column magazine layouts.
+- Word/span-level coordinate overlays for plain PDF text citations (page preview + figure/QR bounding-box highlighting shipped in v1.0.15).
+- Prompt 2 UI aesthetic polish and refreshed end-to-end visual audit captures.

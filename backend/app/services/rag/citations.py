@@ -54,10 +54,15 @@ def _find_highlight_span(snippet: str, query: str) -> tuple[int, int]:
 
 def build_citations(chunks: list[RetrievedChunk], query: str = "") -> list[dict[str, Any]]:
     """Convert retrieved chunks into deduplicated citation payloads with highlight offsets."""
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, int, str, str]] = set()
     citations: list[dict[str, Any]] = []
     for chunk in chunks:
-        key = (chunk.document_id, chunk.page)
+        key = (
+            chunk.document_id,
+            chunk.page,
+            chunk.source_type,
+            str(chunk.image_key or chunk.image_path or ""),
+        )
         if key in seen:
             continue
         seen.add(key)
@@ -75,7 +80,10 @@ def build_citations(chunks: list[RetrievedChunk], query: str = "") -> list[dict[
                 "highlight_end": h_end,
                 "score": round(chunk.score, 4),
                 "chunk_type": chunk.chunk_type,
+                "source_type": chunk.source_type,
                 "image_path": chunk.image_path,
+                "image_key": chunk.image_key,
+                "caption": chunk.caption,
                 "bbox": chunk.bbox,
             }
         )

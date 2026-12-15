@@ -63,11 +63,14 @@ class DocumentChunk:
     visibility: str
     allowed_roles: list[str]
     owner_id: str
-    chunk_type: str = "content"  # "content" | "card" | "summary" | "figure" | "table"
+    chunk_type: str = "content"  # "content" | "card" | "summary" | "figure" | "table" | "qr"
+    source_type: str = "text"  # "text" | "ocr" | "figure" | "chart" | "table_image" | "qr"
     is_placeholder: bool = False
     doc_version: str | None = None
     search_text: str | None = None
     image_path: str | None = None
+    image_key: str | None = None
+    caption: str | None = None
     bbox: list[float] | None = None
 
 
@@ -211,6 +214,7 @@ def chunk_pages(
                     allowed_roles=allowed_roles,
                     owner_id=owner_id,
                     chunk_type="content",
+                    source_type="ocr" if getattr(page, "used_ocr", False) else "text",
                     is_placeholder=is_ph,
                     doc_version=doc_version,
                 )
