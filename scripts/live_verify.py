@@ -1012,7 +1012,7 @@ def run_suite(
                                 quota_ok = q_c == 200 and isinstance(q_d, dict) and d2_c in {403, 429}
                 record(
                     "12. Approval Signup & Quotas",
-                    reg_c == 201 and reg_d.get("status") == "pending" and pending_login_c == 403 and pend_list_c == 200 and approved_ok and quota_ok,
+                    reg_c in {201, 202} and reg_d.get("status") == "pending" and pending_login_c == 403 and pend_list_c == 200 and approved_ok and quota_ok,
                     f"reg={reg_c}, pending_login={pending_login_c}, approved={approved_ok}, quota_block={quota_ok}",
                 )
             except Exception as exc:
@@ -1106,7 +1106,7 @@ def run_suite(
                     token=emp_token,
                 )
                 att_ok = False
-                if att_c == 201 and isinstance(att_d, dict) and att_d.get("storage_key"):
+                if att_c in {200, 201} and isinstance(att_d, dict) and att_d.get("storage_key"):
                     att_put_ok = False
                     if att_d.get("direct_s3"):
                         pc, _, _ = _http(

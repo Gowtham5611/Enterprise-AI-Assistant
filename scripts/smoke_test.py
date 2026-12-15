@@ -98,34 +98,59 @@ def run_smoke_test(base_url: str, *, email: str | None, password: str | None, ti
         return 1
     print(f"PASS: /ready -> {ready}")
 
-    # 2. Authenticate (login if provided; if registration is disabled in AWS mode, verify 403 + UI routes)
+    # 2. Authenticate (login if provided; if registration is invite/approval in AWS mode, verify guard + UI routes)
     cfg_code, cfg_data = _json_request("GET", f"{base}/api/v1/auth/config")
     reg_enabled = (
         bool(cfg_data.get("registration_enabled", True))
         if (cfg_code == 200 and isinstance(cfg_data, dict))
         else True
     )
+    reg_mode = (
+        str(cfg_data.get("registration_mode") or ("open" if reg_enabled else "invite"))
+        if (cfg_code == 200 and isinstance(cfg_data, dict))
+        else "open"
+    )
     if email and password:
         code, auth_data = _json_request(
             "POST", f"{base}/api/v1/auth/login", {"email": email, "password": password}
         )
-    elif not reg_enabled:
-        reg_code, _ = _json_request(
-            "POST",
-            f"{base}/api/v1/auth/register",
-            {
-                "email": f"smoke-{uuid.uuid4().hex[:8]}@example.com",
-                "name": "Smoke Test User",
-                "password": f"SmokePass{uuid.uuid4().hex[:6]}1",
-                "department": "Engineering",
-            },
-        )
-        if reg_code != 403:
-            print(f"FAIL: expected /auth/register to return 403, got {reg_code}", file=sys.stderr)
-            return 1
-        print("PASS: public registration disabled in production (HTTP 403)")
+    elif reg_mode in {"invite", "approval"}:
+        cand_email = f"smoke-{uuid.uuid4().hex[:8]}@example.com"
+        cand_pw = f"SmokePass{uuid.uuid4().hex[:6]}1A!"
+        if reg_mode == "invite":
+            reg_code, _ = _json_request(
+                "POST",
+                f"{base}/api/v1/auth/register",
+                {
+                    "email": cand_email,
+                    "name": "Smoke Test User",
+                    "password": cand_pw,
+                    "department": "Engineering",
+                    "accepted_terms": True,
+                },
+            )
+            if reg_code != 403:
+                print(f"FAIL: expected /auth/register to return 403, got {reg_code}", file=sys.stderr)
+                return 1
+            print("PASS: public registration invite-only in production (HTTP 403)")
+        else:
+            # Verify strong-password validation works cleanly in approval mode without leaving orphan pending users
+            weak_code, _ = _json_request(
+                "POST",
+                f"{base}/api/v1/auth/register",
+                {
+                    "email": cand_email,
+                    "name": "Smoke Test User",
+                    "password": "short",
+                    "department": "Engineering",
+                },
+            )
+            if weak_code != 422:
+                print(f"FAIL: expected weak signup validation HTTP 422, got {weak_code}", file=sys.stderr)
+                return 1
+            print("PASS: approval-based signup active and input validation enforced (HTTP 422)")
         sample_id = str(uuid.uuid4())
-        for route in ("/", "/login", "/admin", f"/chat/{sample_id}", f"/agents/{sample_id}", "/documents"):
+        for route in ("/", "/login", "/terms", "/privacy", "/admin", f"/chat/{sample_id}", f"/agents/{sample_id}", "/documents"):
             r_code, r_body, r_hdrs = _request("GET", f"{base}{route}")
             r_ct = str(r_hdrs.get("Content-Type", r_hdrs.get("content-type", ""))).lower()
             if r_code != 200 or "text/html" not in r_ct or b"<html" not in r_body.lower():
