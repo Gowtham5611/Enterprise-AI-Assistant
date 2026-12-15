@@ -20,12 +20,12 @@
 
 ---
 
-Enterprise AI Knowledge & Research Assistant enables teams to **upload internal documents (PDF, DOCX, XLSX, CSV, TXT, MD) and ask questions through a citation-backed chat and multi-agent research workspace**. Answers are grounded strictly in retrieved evidence with page-level citations and retrieval-time RBAC isolation. The platform runs identically on local Docker Compose (`DEPLOY_MODE=local`) and event-driven AWS Serverless infrastructure (`DEPLOY_MODE=aws`).
+Enterprise AI Knowledge & Research Assistant enables teams to **upload internal documents and images (PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, PNG, JPG, WEBP) and ask questions through a citation-backed multimodal chat and multi-agent research workspace**. Answers are grounded in retrieved text, OCR scans, extracted charts/tables, and QR codes with visual bounding-box citations and retrieval-time RBAC isolation. The platform runs identically on local Docker Compose (`DEPLOY_MODE=local`) and event-driven AWS Serverless infrastructure (`DEPLOY_MODE=aws`).
 
 ## Try It
 
 - **[Live Demo](https://d1rtsw1l7oxz13.cloudfront.net)** — served over Amazon CloudFront HTTPS (`GET /api/ready` verified).
-- **Invitation-only access**: In AWS deployment (`DEPLOY_MODE=aws`), public self-registration is disabled (`REGISTRATION_ENABLED=false`) so workspace accounts are provisioned strictly by administrators via `/admin/users` or CLI scripts (`scripts/seed_admin.py`, `scripts/seed_viewer.py`).
+- **Approval-based access**: In AWS deployment (`DEPLOY_MODE=aws`), self-registration runs in `REGISTRATION_MODE=approval` by default (`pending` accounts require administrator approval in `/admin/users`, and per-user quotas protect shared model rate limits). Administrators can also pre-provision accounts or use CLI helpers (`scripts/seed_admin.py`, `scripts/seed_viewer.py`, `scripts/list_users.py`).
 - **Demo access**: Read-only `viewer` credentials are never committed to the repository and are shared on request via the [Connect](#connect) links at the bottom of this page. Local seed accounts (`scripts/seed.py`) apply exclusively to `DEPLOY_MODE=local` and are automatically refused in AWS mode.
 
 ---
@@ -81,13 +81,14 @@ Four color-coded flows trace the platform end to end:
 - **Accessibility & Responsive Quality**: `0` serious/critical `@axe-core/playwright` violations across all 12 audited routes, `100 / 100 / 100 / 100` Lighthouse on `/login` (desktop and mobile), and zero horizontal overflow across 19 routes at `1440px`, `834px`, and `390px` ([docs/UI_AUDIT.md](docs/UI_AUDIT.md)).
 - **Session Isolation & Global Connect Footer**: Tokens reside strictly in `sessionStorage` (no cross-tab/cross-session auto-login, empty credential inputs on load, automatic `?next=` redirect, query-cache purge on sign-out, and configurable inactivity expiry via `NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES`). Every route displays a footer with Connect links, release tag, and live `/api/ready` health pill.
 
-### 2. Grounded RAG Chat (`/chat`)
-- Server-sent events (SSE) streaming with Markdown/table rendering and clickable citation chips opening exact extracted source text.
-- **Retrieval Inspector** exposes retrieved chunks, reranker scores, and per-stage timings, plus strict refusal callouts when evidence is absent and side-by-side conflicting-version citations.
+### 2. Multimodal RAG Chat (`/chat`)
+- Server-sent events (SSE) streaming with Markdown/table rendering, CSV export (`AI-extracted, please verify`), verification badges (`Verified` / `Partially verified` / `Unverified`), and `"Documents only"` vs `"Documents + general knowledge"` answer modes.
+- Supports up to 3 image attachments per message (drag, paste, file picker, or `"Add to knowledge base"`), a browser QR scanner (`Scan QR`), and clickable citation chips opening rendered page visuals with highlighted bounding boxes and `"Share QR"` links.
+- **Retrieval Inspector** exposes retrieved chunks, reranker scores, and per-stage timings, plus strict refusal callouts when evidence is absent.
 
-### 3. Resumable Document Ingestion (`/documents`)
-- Direct S3 pre-signed upload with magic-byte validation, SHA-256 deduplication, PyMuPDF + conditional OCR parsing, repeated header/footer stripping, and structured Document Cards.
-- Coordinates large multi-page PDF batches via DynamoDB `EmbeddingRateLimiter` (`24k TPM` budget, `3k TPM` query reserve), `RetryInfo.retryDelay` parsing, incremental Qdrant `uuid5` persistence, `60s` SQS continuations, and clean human-readable UI status/Retry controls.
+### 3. Resumable Multimodal Document Ingestion (`/documents`)
+- Direct S3 pre-signed upload with magic-byte validation, EXIF/GPS stripping, SHA-256 deduplication, PyMuPDF + scanned-page vision OCR + chart/table extraction, offline QR decoding (`zxing-cpp`), and per-document vision caps (`MAX_VISION_ITEMS_PER_DOC`).
+- Coordinates large multi-page PDF and vision batches via DynamoDB `ProviderRateLimiter` (`24k TPM` embedding / `8 RPM` vision budgets), `RetryInfo.retryDelay` parsing, incremental Qdrant `uuid5` persistence, `60s` SQS continuations, and clean human-readable UI status/Retry controls.
 
 ### 4. Role-Based Permissions, Multi-Agent Research & MCP
 - Visibility levels (`private`, `department`, `company`, `custom_roles`) enforced identically across SQL, Qdrant payload filters, caches, Text-to-SQL (`sqlglot`), Knowledge Graph (`/admin/graph`), and LangGraph agents (`supervisor -> research / doc_analysis / data_analysis / report`).

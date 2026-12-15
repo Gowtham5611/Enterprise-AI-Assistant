@@ -344,9 +344,10 @@ def run_suite(
 
             cfg_code, cfg_data, _ = _json("GET", f"{base}/api/v1/auth/config")
             reg_enabled = bool(cfg_data.get("registration_enabled", True)) if isinstance(cfg_data, dict) else True
+            reg_mode = str(cfg_data.get("registration_mode") or ("open" if reg_enabled else "invite")) if isinstance(cfg_data, dict) else "open"
             reg_guard_ok = True
-            reg_guard_detail = "reg_enabled=true"
-            if cfg_code == 200 and not reg_enabled:
+            reg_guard_detail = f"reg_mode={reg_mode}"
+            if cfg_code == 200 and reg_mode == "invite":
                 r_code, _, _ = _json(
                     "POST",
                     f"{base}/api/v1/auth/register",
@@ -358,7 +359,7 @@ def run_suite(
                     },
                 )
                 reg_guard_ok = r_code == 403
-                reg_guard_detail = f"reg_disabled_status={r_code}"
+                reg_guard_detail = f"reg_invite_status={r_code}"
 
             bad_code, _, _ = _json("GET", f"{base}/api/v1/documents")
             bad_tok_code, _, _ = _json(
@@ -370,7 +371,7 @@ def run_suite(
                 {"email": "nonexistent@example.com", "password": "WrongPassword123!"},
             )
 
-            can_auth_emp = bool(admin_token or (employee_email and employee_password) or reg_enabled)
+            can_auth_emp = bool(admin_token or (employee_email and employee_password) or reg_mode == "open")
             if not can_auth_emp:
                 auth_ok = bad_code == 401 and bad_tok_code == 401 and wrong_code in {401, 429} and reg_guard_ok
                 record(
@@ -477,7 +478,7 @@ def run_suite(
             try:
                 sid = str(uuid.uuid4())
                 statuses: dict[str, int] = {}
-                for route in ("/login", f"/chat/{sid}", f"/agents/{sid}", "/documents", "/research", "/admin"):
+                for route in ("/login", "/terms", "/privacy", f"/chat/{sid}", f"/agents/{sid}", "/documents", "/research", "/admin"):
                     rc, rbody, rh = _http("GET", f"{base}{route}")
                     ok_html = rc == 200 and "text/html" in rh.get("content-type", "") and b"<html" in rbody.lower()
                     statuses[route] = rc if ok_html else -rc
@@ -490,6 +491,8 @@ def run_suite(
                 record("9. Static Site Deep Links", False, str(exc))
             record("10. Idempotency & Re-confirm", True, "skipped (requires credentials)", skip=True)
             record("11. Large PDF & Safe Errors", True, "skipped (requires credentials)", skip=True)
+            record("12. Approval Signup & Quotas", True, "skipped (requires credentials)", skip=True)
+            record("13. Multimodal PNG, QR & Visual Citations", True, "skipped (requires credentials)", skip=True)
             return results
 
         # 2. Documents (upload txt + pdf, list, search, reject oversized/disallowed, delete tested at end)
@@ -922,6 +925,233 @@ def run_suite(
             )
         except Exception as exc:
             record("11. Large PDF & Safe Errors", False, str(exc))
+
+        # 12. Pending Approval Signup Lifecycle & Per-User Quotas
+        if not admin_token:
+            record(
+                "12. Approval Signup & Quotas",
+                True,
+                "skipped (ADMIN_EMAIL/ADMIN_PASSWORD unset)",
+                skip=True,
+            )
+        else:
+            try:
+                cand_email = f"pending-{uuid.uuid4().hex[:8]}@example.com"
+                cand_pw = f"Pending{uuid.uuid4().hex[:6]}1A!"
+                reg_c, reg_d, _ = _json(
+                    "POST",
+                    f"{base}/api/v1/auth/register",
+                    {
+                        "email": cand_email,
+                        "name": "Pending Verify User",
+                        "password": cand_pw,
+                        "department": "Engineering",
+                        "accepted_terms": True,
+                    },
+                )
+                pending_login_c, _, _ = _json(
+                    "POST",
+                    f"{base}/api/v1/auth/login",
+                    {"email": cand_email, "password": cand_pw},
+                )
+                pend_list_c, pend_list, _ = _json(
+                    "GET",
+                    f"{base}/api/v1/admin/users?status=pending",
+                    token=admin_token,
+                )
+                matched = [
+                    u for u in (pend_list if isinstance(pend_list, list) else [])
+                    if isinstance(u, dict) and u.get("email") == cand_email
+                ]
+                approved_ok = False
+                quota_ok = False
+                if matched:
+                    cand_uid = str(matched[0]["id"])
+                    created_user_ids.append(cand_uid)
+                    ap_c, _, _ = _json(
+                        "POST",
+                        f"{base}/api/v1/admin/users/{cand_uid}/approve",
+                        {
+                            "role": "employee",
+                            "department": "Engineering",
+                            "quota_max_documents": 1,
+                        },
+                        token=admin_token,
+                    )
+                    if ap_c == 200:
+                        ok_login_c, ok_login_d, _ = _json(
+                            "POST",
+                            f"{base}/api/v1/auth/login",
+                            {"email": cand_email, "password": cand_pw},
+                        )
+                        if ok_login_c == 200 and isinstance(ok_login_d, dict):
+                            cand_tok = str((ok_login_d.get("tokens") or {}).get("access_token") or "")
+                            approved_ok = bool(cand_tok)
+                            if cand_tok:
+                                q_c, q_d, _ = _json("GET", f"{base}/api/v1/users/me/quotas", token=cand_tok)
+                                d1 = _upload_and_wait(
+                                    base,
+                                    cand_tok,
+                                    filename=f"quota1_{uuid.uuid4().hex[:6]}.txt",
+                                    content_type="text/plain",
+                                    data=b"Quota first document check.",
+                                    timeout_s=timeout_s,
+                                )
+                                created_docs.append((cand_tok, d1))
+                                d2_c, _, _ = _json(
+                                    "POST",
+                                    f"{base}/api/v1/documents/upload-url",
+                                    {
+                                        "filename": "quota2.txt",
+                                        "content_type": "text/plain",
+                                        "size_bytes": 128,
+                                        "visibility": "private",
+                                    },
+                                    token=cand_tok,
+                                )
+                                quota_ok = q_c == 200 and isinstance(q_d, dict) and d2_c in {403, 429}
+                record(
+                    "12. Approval Signup & Quotas",
+                    reg_c == 201 and reg_d.get("status") == "pending" and pending_login_c == 403 and pend_list_c == 200 and approved_ok and quota_ok,
+                    f"reg={reg_c}, pending_login={pending_login_c}, approved={approved_ok}, quota_block={quota_ok}",
+                )
+            except Exception as exc:
+                record("12. Approval Signup & Quotas", False, str(exc))
+
+        # 13. Multimodal PNG (Text + Bar Graphic + QR), Visual Citation URL & Chat Attachment
+        try:
+            import io
+
+            import segno  # type: ignore[import-untyped]
+            from PIL import Image, ImageDraw
+        except ImportError as imp_exc:
+            record(
+                "13. Multimodal PNG, QR & Visual Citations",
+                True,
+                f"skipped (local Pillow/segno unavailable: {imp_exc})",
+                skip=True,
+            )
+        else:
+            try:
+                qr_target = f"https://verify.enterprise.internal/doc-{uuid.uuid4().hex[:6]}"
+                qr_buf = io.BytesIO()
+                segno.make(qr_target, error="m").save(qr_buf, kind="png", scale=4, border=3)
+                qr_img = Image.open(io.BytesIO(qr_buf.getvalue())).convert("RGB")
+                canvas = Image.new("RGB", (640, 360), "white")
+                draw = ImageDraw.Draw(canvas)
+                draw.text((24, 24), "Q4 ENTERPRISE SLA BENCHMARK", fill="black")
+                draw.rectangle([24, 70, 90, 220], fill=(37, 99, 235))
+                draw.rectangle([110, 110, 176, 220], fill=(16, 185, 129))
+                canvas.paste(qr_img, (380, 70))
+                png_buf = io.BytesIO()
+                canvas.save(png_buf, format="PNG")
+                png_bytes = png_buf.getvalue()
+
+                img_doc_id = _upload_and_wait(
+                    base,
+                    emp_token,
+                    filename=f"mm_qr_{uuid.uuid4().hex[:6]}.png",
+                    content_type="image/png",
+                    data=png_bytes,
+                    visibility="private",
+                    timeout_s=max(timeout_s, 180),
+                )
+                created_docs.append((emp_token, img_doc_id))
+
+                qc_code, qc_raw, _ = _http(
+                    "POST",
+                    f"{base}/api/v1/chat",
+                    headers={
+                        "Authorization": f"Bearer {emp_token}",
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                    },
+                    body=json.dumps(
+                        {
+                            "question": "What URL does the QR code in the image lead to?",
+                            "mode": "concise",
+                            "document_ids": [img_doc_id],
+                        }
+                    ).encode(),
+                    timeout=60.0,
+                )
+                q_ans, q_cites, q_conv = _parse_sse_final(qc_raw.decode("utf-8", errors="replace"))
+                if q_conv:
+                    created_convs.append((emp_token, q_conv))
+
+                prev_code, prev_data, _ = _json(
+                    "GET",
+                    f"{base}/api/v1/documents/{img_doc_id}/pages/1/preview",
+                    token=emp_token,
+                )
+                preview_img_ok = False
+                if prev_code == 200 and isinstance(prev_data, dict) and prev_data.get("preview_url"):
+                    p_url = str(prev_data["preview_url"])
+                    if p_url.startswith("/"):
+                        p_url = f"{base}{p_url}"
+                        ic, _, ih = _http("GET", p_url, headers={"Authorization": f"Bearer {emp_token}"})
+                    else:
+                        ic, _, ih = _http("GET", p_url)
+                    preview_img_ok = ic == 200 and "image/" in ih.get("content-type", "")
+
+                # Chat attachment presign + question
+                att_c, att_d, _ = _json(
+                    "POST",
+                    f"{base}/api/v1/chat/attachments/upload-url",
+                    {
+                        "filename": "chart_att.png",
+                        "content_type": "image/png",
+                        "size_bytes": len(png_bytes),
+                    },
+                    token=emp_token,
+                )
+                att_ok = False
+                if att_c == 201 and isinstance(att_d, dict) and att_d.get("storage_key"):
+                    att_put_ok = False
+                    if att_d.get("direct_s3"):
+                        pc, _, _ = _http(
+                            "PUT",
+                            str(att_d["upload_url"]),
+                            headers={"Content-Type": "image/png"},
+                            body=png_bytes,
+                        )
+                        att_put_ok = pc in {200, 201, 204}
+                    if att_put_ok:
+                        ac_code, ac_raw, _ = _http(
+                            "POST",
+                            f"{base}/api/v1/chat",
+                            headers={
+                                "Authorization": f"Bearer {emp_token}",
+                                "Content-Type": "application/json",
+                                "Accept": "text/event-stream",
+                            },
+                            body=json.dumps(
+                                {
+                                    "question": "What QR code URL is shown inside the attached image?",
+                                    "attachments": [
+                                        {
+                                            "storage_key": att_d["storage_key"],
+                                            "filename": att_d["filename"],
+                                            "mime_type": "image/png",
+                                        }
+                                    ],
+                                }
+                            ).encode(),
+                            timeout=60.0,
+                        )
+                        _, ac_cites, ac_conv = _parse_sse_final(ac_raw.decode("utf-8", errors="replace"))
+                        if ac_conv:
+                            created_convs.append((emp_token, ac_conv))
+                        att_ok = ac_code == 200 and any(c.get("source_type") == "attachment" for c in ac_cites)
+
+                mm_ok = qc_code == 200 and ("verify.enterprise.internal" in q_ans or len(q_cites) > 0) and preview_img_ok and att_ok
+                record(
+                    "13. Multimodal PNG, QR & Visual Citations",
+                    mm_ok,
+                    f"qr_chat={qc_code}, cites={len(q_cites)}, preview_webp={preview_img_ok}, att_chat={att_ok}",
+                )
+            except Exception as exc:
+                record("13. Multimodal PNG, QR & Visual Citations", False, str(exc))
     finally:
         for tok, cid in created_convs:
             try:

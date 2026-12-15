@@ -2,6 +2,14 @@
 
 All notable releases for the **Enterprise AI Knowledge & Research Assistant** serverless AWS platform.
 
+## [v1.0.15] - 2026-12-15
+### Multimodal Intelligence, QR Codes, Approval Sign-Up & Visual Citations
+- **Approval-Based Registration & Quotas**: Added `REGISTRATION_MODE=invite|approval|open` (defaulting to `approval` in AWS mode and `open` locally), strong password validation + honeypot + per-IP/email rate limits, pending user queue in `/admin/users` with approval/rejection/bulk-approve actions and sidebar count badge, `/terms` and `/privacy` policy pages, and per-user quotas (documents, storage, daily chat, daily vision, daily research) visible in `/settings` (Alembic `0006`).
+- **Multimodal Document Ingestion & Shared Limiter**: Added `.png`, `.jpg`, `.jpeg`, `.webp`, and `.pptx` document support alongside EXIF/GPS stripping and decompression-bomb guards; generalized `EmbeddingRateLimiter` into a shared `ProviderRateLimiter` covering embeddings, vision (`VISION_RPM_BUDGET`, `VISION_TPM_BUDGET`), and LLM calls; extracted OCR text, structured charts, and Markdown/JSON tables for scanned PDF pages and up to `MAX_VISION_ITEMS_PER_DOC` (`30`) embedded figures per document.
+- **Offline QR Code Decoding, Scanning & Sharing**: Added server-side barcode/QR decoding via `zxing-cpp` (no outbound URL fetching, typed URI parsing + risk flags), an in-browser camera/image `<QrScannerDialog>` (`jsqr`), `<QrShareDialog>` deep-link PNG/SVG generator (`qrcode`), and an `"Open on your phone"` QR code on `/login`.
+- **Chat Attachments, Visual Citations & Answer Modes**: Added up to 3 image attachments per chat turn (`uploads/chat/<user>/` 1-day lifecycle, `"Add to knowledge base"` promotion), visual page previews (`derived/` WebP) with highlighted bounding boxes in the Citation Drawer, CSV export for extracted tables (`"AI-extracted, please verify"`), `"Documents only"` vs `"Documents + general knowledge"` mode toggle, and answer verification badges (`Verified` / `Partially verified` / `Unverified`).
+- **Lambda Packaging & Edge Headers**: Split `pymupdf`, `pillow`, and `zxing-cpp` into a dedicated `arm64` `media_layer.zip` (`aws_lambda_layer_version.media`), added `uploads/chat/` and `derived/` S3 lifecycle/IAM prefix rules, and configured CloudFront `Permissions-Policy: camera=(self)` and CSP rules for S3/blob previews.
+
 ## [v1.0.14] - 2026-12-12
 ### Enterprise UI Redesign, Session Hardening & Quality Verification
 - Added design system tokens (`frontend/src/design/tokens.ts`), UI primitives (`frontend/src/components/ui/`), self-hosted `Inter` and `JetBrains Mono` fonts (`next/font`), Light/Dark theme persistence, `Ctrl/Cmd+K` command palette, `404`/`error` boundaries, and documentation (`docs/DESIGN_SYSTEM.md`).
