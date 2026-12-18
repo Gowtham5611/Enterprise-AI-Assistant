@@ -105,3 +105,29 @@ Rubric dimensions:
 ## 4. Known Trade-offs / Remaining Observations
 - Automated Lighthouse audits run cleanly on public entry routes (`/login`); authenticated workspace routes are verified with `@axe-core/playwright` (`0` violations), Playwright E2E flows (`5/5` passed), and multi-viewport visual capture (`0px` overflow across all 19 routes).
 - Browser-managed password autofill overrides supplied by a user's OS/browser password manager remain outside web-application JavaScript control; `autoComplete="off"` on email and `autoComplete="current-password"` on password are set per standard HTML guidance.
+
+---
+
+## Round 3 (2026-12-18) — Phase A Baseline Audit Before v1.0.17 Fixes
+
+**Targets:** Live CloudFront (`https://d1rtsw1l7oxz13.cloudfront.net` + CloudWatch `/aws/lambda/enterprise-rag-prod-api`) and local static-export build (`127.0.0.1:3000` + FastAPI `127.0.0.1:8000`) across Pixel 7 (`412x915`), iPhone 13 (`390x844`), `360x640`, and Desktop `1440x900`.
+
+### Measured Performance & Responsiveness Baseline
+- **Lighthouse (`/login`, live CloudFront)**:
+  - Mobile: `Performance 100 / Accessibility 100 / Best Practices 100 / SEO 100` (`FCP 1.0 s`, `LCP 1.0 s`, `TBT 50 ms`, `CLS 0.018`, `SI 1.2 s`).
+  - Desktop: `Performance 100 / Accessibility 100 / Best Practices 100 / SEO 100` (`FCP 0.3 s`, `LCP 0.3 s`, `TBT 0 ms`, `CLS 0.003`, `SI 0.5 s`).
+- **CDP Throttled Mobile (`390x844`, Slow 4G `1.6 Mbps / 150 ms RTT`, 4x CPU)**: `/login` load `2,367 ms`, email field tap/focus latency `883 ms`.
+- **Live AWS API Lambda (`enterprise-rag-prod-api`, 29 recent `REPORT` events, 512 MB RAM)**:
+  - Cold-start `Init Duration` (`8` cold starts): `p50 = 3,691.1 ms`, `p95 = 6,076.7 ms` (exceeds `5 s` cold-start threshold), max memory used `279 MB`.
+  - Invocation `Duration`: `p50 = 166.1 ms`, `p95 = 6,548.3 ms`, `max = 7,588.4 ms` (combined cold start + RAG up to `11,224 ms`).
+- **Local 10-Run Chat Benchmark (single-doc vs. all-docs, cold first turn vs. warm runs)**:
+  - Single-doc (`document_ids`): `firstStatus p50 = 170.3 ms / p95 = 22,191.3 ms`, `firstToken p50 = 253.7 ms / p95 = 23,598.6 ms`, `total p50 = 391.7 ms / p95 = 23,688.4 ms`, `retrieve p50 = 82 ms / p95 = 495 ms`.
+  - All-docs: `firstStatus p50 = 168.9 ms / p95 = 211.4 ms`, `firstToken p50 = 257.6 ms / p95 = 335.1 ms`, `total p50 = 375.6 ms / p95 = 497.0 ms`, `retrieve p50 = 92 ms / p95 = 113 ms`.
+
+### Ranked Round 3 Findings
+1. **Chat Scroll Jumps & Unlocks Body on Mobile (`chat-workspace.tsx`)**: `useEffect([messages, streamStage])` forces `scrollTop = scrollHeight` unconditionally on every SSE token/stage update while using `h-[calc(100vh-11.5rem)]` instead of locked `100dvh` visual-viewport sizing; no `useStickToBottom`, `ResizeObserver`, or floating `"Jump to latest"` pill exists.
+2. **Backend Cold/Warm Latency Overhead (`chain.py`, `hybrid.py`, `vector_store.py`, `reranker.py`)**: Cold model loading occurs before emitting the first SSE `status` event (`p95 > 22 s` locally, `6.08 s` Lambda init); `vector_store.py` queries `get_collections()` before every dense/sparse search sequentially; `chain.py` loads all columns (including `extracted_pages` JSON) for every accessible `Document`; `ChatRequest` lacks `document_ids` scoping UI/API parity.
+3. **Missing Background / Absolute Timeout & Cross-Tab Logout (`auth-guard.tsx`, `store/auth.ts`)**: `visibilitychange` and `pagehide` leave sessions active indefinitely (`stayedLoggedInAfterPageHide = true` in Playwright); no `5`-minute background expiry, `8`-hour absolute limit, or `BroadcastChannel` logout sync.
+4. **No Dedicated Administrator Sign-In Flow & Cluttered Mobile Sign-In (`/login`, `auth-split-layout.tsx`)**: Missing `"User"` / `"Administrator"` role tabs; `Open on your phone` collapsible QR block clutters the login card on all viewports (`hasPhoneQrDetails = true`); `<aside>` is hidden below `1024px`, removing the brand value proposition on mobile (`360px`, `390px`, `412px`).
+5. **Cramped Mobile Navigation & Pre-Dropzone Clutter (`/documents`, `app-shell.tsx`)**: Three metadata fields stack above the upload dropzone on `390x844` pushing the file picker near the fold; mobile uses a hamburger drawer instead of an ergonomic bottom tab bar (`Chat`, `Documents`, `Research`, `Dashboard`, `More`); row actions lack `"Chat with this document"`; no frontend token batching (`requestAnimationFrame`) or message list memoization/virtualization.
+6. **QR Placement Scope Check**: Verified QR UI exists on `/documents` and `/chat` (and unwanted `<details>Open on your phone</details>` on `/login`), and is absent on `/dashboard`, `/research`, `/agents`, `/settings`, and `command-palette.tsx` (needs explicit `/login` removal + Playwright route enforcement).
