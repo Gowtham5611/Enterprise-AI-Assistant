@@ -40,9 +40,14 @@ Enterprise AI Knowledge & Research Assistant enables teams to **upload internal 
 |---|---|
 | ![Dashboard Dark Mode](docs/screenshots/dashboard.png) | ![Agent Timeline Dark Mode](docs/screenshots/agent_timeline.png) |
 
-| Cross-Document Research Studio (Light) | Invitation Sign-In & Live Status Footer (Light) |
+| Cross-Document Research Studio (Light) | Role-Separated Sign-In & Live Status Footer (Light) |
 |---|---|
 | ![Research Comparison](docs/screenshots/research_report.png) | ![Login Light Mode](docs/screenshots/login_light.png) |
+
+<p align="center">
+  <strong>Mobile Chat, Document Scope &amp; Bottom Navigation (390px)</strong><br/>
+  <img src="docs/screenshots/mobile_chat.png" alt="Mobile Chat View" width="320" />
+</p>
 
 ---
 
@@ -78,13 +83,13 @@ Four color-coded flows trace the platform end to end:
 
 ### 1. Enterprise UI, Accessibility & Session Hardening (`/login`, `/dashboard`, `*`)
 - **Design System & Primitives**: Token-driven light/dark themes ([docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)), reusable `Button`, `Input`, `Select`, `Table`, `Dialog`/`Drawer`, `DropdownMenu`, `StatusChip`, `Toast`, `Skeleton`, and `CommandPalette` (`Ctrl/Cmd+K`) built with `lucide-react` and zero external runtime font/image requests.
-- **Accessibility & Responsive Quality**: `0` serious/critical `@axe-core/playwright` violations across all 12 audited routes, `100 / 100 / 100 / 100` Lighthouse on `/login` (desktop and mobile), and zero horizontal overflow across 19 routes at `1440px`, `834px`, and `390px` ([docs/UI_AUDIT.md](docs/UI_AUDIT.md)).
-- **Session Isolation & Global Connect Footer**: Tokens reside strictly in `sessionStorage` (no cross-tab/cross-session auto-login, empty credential inputs on load, automatic `?next=` redirect, query-cache purge on sign-out, and configurable inactivity expiry via `NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES`). Every route displays a footer with Connect links, release tag, and live `/api/ready` health pill.
+- **Role-Separated Sign-In & Session Controls**: `/login` provides `"User"` and `"Administrator"` portal tabs with generic credential rejection, mobile brand header, `5`-minute background abandonment (`visibilitychange` / `pagehide`), `30`-minute idle expiry, `8`-hour absolute refresh ceiling (`abs_exp` + DynamoDB/Redis revocation), `BroadcastChannel` cross-tab sign-out, and `0` horizontal overflow across `360px–1440px` ([docs/UI_AUDIT.md](docs/UI_AUDIT.md)).
+- **Mobile Navigation & Connect Footer**: Fixed `5`-tab mobile bottom navigation bar (`Chat`, `Docs`, `Research`, `Home`, `More` with `>=44px` tap targets) and a compact footer displaying Connect links, release tag, and live `/api/ready` status.
 
-### 2. Multimodal RAG Chat (`/chat`)
-- Server-sent events (SSE) streaming with Markdown/table rendering, CSV export (`AI-extracted, please verify`), verification badges (`Verified` / `Partially verified` / `Unverified`), and `"Documents only"` vs `"Documents + general knowledge"` answer modes.
-- Supports up to 3 image attachments per message (drag, paste, file picker, or `"Add to knowledge base"`), a browser QR scanner (`Scan QR`), and clickable citation chips opening rendered page visuals with highlighted bounding boxes and `"Share QR"` links.
-- **Retrieval Inspector** exposes retrieved chunks, reranker scores, and per-stage timings, plus strict refusal callouts when evidence is absent.
+### 2. Scoped Multimodal RAG Chat (`/chat`)
+- **Document Scope Selector**: Searchable `"Ask in: All documents"` multi-select (modal / mobile bottom sheet) with file type badges, recently used list, removable scope chips, indexing/failed warnings, `"Searched N documents"` indicators, and `"Chat with this document"` deep links from `/documents`. Backend enforces `document_ids` RBAC intersections (`403` when unauthorized) across Qdrant payload filters, semantic cache keys, SQL/graph tools, and citations.
+- **Fast Batched SSE Streaming & Mobile Scroll Lock**: Immediate SSE progress events (`status`), cached Qdrant collection checks, concurrent dense+sparse retrieval, keep-alive HTTP/SDK pools, `requestAnimationFrame` token batching, and a custom `useStickToBottom` hook with floating `"Jump to latest"` pill and `100dvh`/`visualViewport` mobile sizing.
+- **Multimodal Answers, Attachments & Citations**: Supports `"Documents only"` vs `"Documents + general knowledge"` modes, Markdown/table CSV export (`AI-extracted, please verify`), verification badges (`Verified` / `Partially verified` / `Unverified`), up to 3 image attachments per message, composer-only `"Scan QR"`, clickable page/bbox visual citations, and Retrieval Inspector timings.
 
 ### 3. Resumable Multimodal Document Ingestion (`/documents`)
 - Direct S3 pre-signed upload with magic-byte validation, EXIF/GPS stripping, SHA-256 deduplication, PyMuPDF + scanned-page vision OCR + chart/table extraction, offline QR decoding (`zxing-cpp`), and per-document vision caps (`MAX_VISION_ITEMS_PER_DOC`).
@@ -167,9 +172,9 @@ python scripts/live_verify.py --base-url https://d1rtsw1l7oxz13.cloudfront.net
 | **RAGAS Golden Eval (`2026-12-08`)** | Faithfulness **0.9829**, Answer Relevancy **0.7358**, Context Precision **0.7815**, Context Recall **0.9840**, Recall@5 **0.8200**, MRR@10 **0.7500**, nDCG@10 **0.7800** | [docs/EVALUATION.md](docs/EVALUATION.md) (`n=30`, `passed: true`) |
 | **QA v2 Accuracy** | **57 / 60 (95.00%)** overall; **30 / 31 (96.77%)** dev; **27 / 29 (93.10%)** held-out; **10 / 10 (100%)** unanswerable | [docs/QA_EVAL.md](docs/QA_EVAL.md) (`gemini-3.5-flash-lite` + `bge-small` + `bge-reranker-base`) |
 | **Retrieval Ablation** | **100.00% Recall@5** (45 / 45 QA v2; **0.9611 MRR@10** ablation) | [docs/EVALUATION.md](docs/EVALUATION.md), [docs/QA_EVAL.md](docs/QA_EVAL.md) |
-| **Chat Latency (CPU Reranking)** | **22,539 ms** median first token (`29,057 ms` p95); `concise`: **21,259 ms** FT / **21,487 ms** total; `detailed`: **24,681 ms** FT / **26,423 ms** total | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (60 sequential runs with CPU ONNX `BAAI/bge-reranker-base`) |
-| **Serverless Ingest Telemetry** | **23.21 s – 34.72 s** per single-page S3 upload (`281–288 MB` peak RAM on `arm64` 1024 MB worker) | CloudWatch `ingest-worker` telemetry (`2026-12-08`) |
-| **Frontend Quality & A11y (`v1.0.14`)** | Lighthouse `/login`: **100 / 100 / 100 / 100** (desktop & mobile); `@axe-core/playwright`: **0 serious/critical** across 12 routes; **0** horizontal overflows across 19 routes (`390px–1440px`) | [docs/UI_AUDIT.md](docs/UI_AUDIT.md) |
+| **Chat Latency (Optimized `v1.0.17` Benchmark)** | Single-doc `firstStatus`: **79.9 ms** p50 (**95.8 ms** p95); All-docs `firstStatus`: **65.8 ms** p50; All-docs `total`: **269.0 ms** p50 (**396.7 ms** p95) | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (10-run local SSE benchmark, `6` indexed docs, `mock` LLM) |
+| **Serverless API & Ingest Telemetry** | Warm API Lambda (`512 MB` baseline): **166.1 ms** p50 (`6,548 ms` p95), bumped to **1024 MB** in `v1.0.17`; `ingest-worker`: **23.21–34.72 s** (`281–288 MB` peak RAM) | CloudWatch Logs (`enterprise-rag-prod-*`, `ap-south-1`) |
+| **Frontend Quality & A11y (`v1.0.17`)** | Lighthouse `/login`: **100 / 100 / 100 / 100** (desktop & mobile); `@axe-core/playwright`: **0 serious/critical**; **0 px** overflow across `360px–1440px` | [docs/UI_AUDIT.md](docs/UI_AUDIT.md) (`auth-session`, `qr-scope`, `chat-scroll`) |
 
 ---
 
@@ -179,8 +184,8 @@ python scripts/live_verify.py --base-url https://d1rtsw1l7oxz13.cloudfront.net
 - [x] **Multimodal RAG**: Vision descriptions of figures, charts, and complex tables with page citations (`backend/app/services/ingestion/multimodal.py`).
 - [x] **GraphRAG**: Evidence-backed entity and relation graph across documents (`/admin/graph`).
 - [x] **Text-to-SQL + RAG**: Read-only, `sqlglot`-validated SQL over CSV/XLSX datasets (`/api/v1/datasets`).
-- [x] **Enterprise UI & Session Hardening**: Shared design system, dark/light themes, mobile/tablet responsiveness, WCAG AA compliance, and `sessionStorage` + idle timeout isolation (`v1.0.14`).
-- [ ] Sub-3s first-token target via hosted GPU cross-encoder inference (current CPU ONNX baseline measured at `22.5 s` median in [docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+- [x] **Enterprise UI, Mobile UX & Session Hardening**: Shared design system, dark/light themes, `5`-tab mobile bottom bar, `useStickToBottom` streaming scroll lock, scoped `document_ids` chat selector, `5`-min background & `8`-hour absolute session limits (`v1.0.17`).
+- [x] **Qdrant Collection Caching, Parallel Retrieval & Streaming Optimization**: Cached collection checks, concurrent dense+sparse Qdrant queries, `1024 MB` API Lambda, and `requestAnimationFrame` token batching (`v1.0.17`).
 
 ---
 

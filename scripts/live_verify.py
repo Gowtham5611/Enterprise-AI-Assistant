@@ -447,6 +447,7 @@ def run_suite(
             for check_name in (
                 "2. Documents Upload/Search/Reject",
                 "3. Chat Citations & Refusal",
+                "3b. Chat Document Scope Selector",
                 "4. Agents Async Report Worker",
                 "5. Research Compare & Summary",
                 "6. RBAC Isolation & Admin 403",
@@ -634,6 +635,70 @@ def run_suite(
             )
         except Exception as exc:
             record("3. Chat Citations & Refusal", False, str(exc))
+
+        # 3b. Chat Document Scope Selector (document_ids scoping)
+        try:
+            if not doc_a_id or not doc_b_id:
+                raise RuntimeError("Missing sample documents for scope check")
+            sc_miss_code, sc_miss_raw, _ = _http(
+                "POST",
+                f"{base}/api/v1/chat",
+                headers={
+                    "Authorization": f"Bearer {emp_token}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body=json.dumps(
+                    {
+                        "question": f"What is Project Orion uptime SLA ({marker_b})?",
+                        "mode": "concise",
+                        "document_ids": [doc_a_id],
+                    }
+                ).encode(),
+                timeout=60.0,
+            )
+            _, miss_cites, miss_conv = _parse_sse_final(sc_miss_raw.decode("utf-8", errors="replace"))
+            if miss_conv:
+                created_convs.append((emp_token, miss_conv))
+            leaked_b = any(marker_b in str(c.get("filename", "")) for c in miss_cites)
+
+            sc_hit_code, sc_hit_raw, _ = _http(
+                "POST",
+                f"{base}/api/v1/chat",
+                headers={
+                    "Authorization": f"Bearer {emp_token}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                body=json.dumps(
+                    {
+                        "question": f"What is Project Orion uptime SLA ({marker_b})?",
+                        "mode": "concise",
+                        "document_ids": [doc_b_id],
+                    }
+                ).encode(),
+                timeout=60.0,
+            )
+            hit_ans, hit_cites, hit_conv = _parse_sse_final(sc_hit_raw.decode("utf-8", errors="replace"))
+            if hit_conv:
+                created_convs.append((emp_token, hit_conv))
+            hit_b = any(marker_b in str(c.get("filename", "")) for c in hit_cites)
+            hit_a = any(marker_a in str(c.get("filename", "")) for c in hit_cites)
+            scope_ok = (
+                sc_miss_code == 200
+                and not leaked_b
+                and sc_hit_code == 200
+                and hit_b
+                and not hit_a
+                and ("99.99" in hit_ans or hit_b)
+            )
+            record(
+                "3b. Chat Document Scope Selector",
+                scope_ok,
+                f"exclude_ok={not leaked_b}, hit_b={hit_b}, no_cross_leak={not hit_a}",
+            )
+        except Exception as exc:
+            record("3b. Chat Document Scope Selector", False, str(exc))
 
         # 4. Agents async SQS -> report_worker + failure check
         try:
