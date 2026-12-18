@@ -133,3 +133,46 @@ async def test_update_profile(client: AsyncClient, seed_test_users) -> None:
     assert patch_res.status_code == 200
     assert patch_res.json()["name"] == "Evan Updated"
     assert patch_res.json()["preferences"]["theme"] == "dark"
+
+
+@pytest.mark.asyncio
+async def test_admin_portal_login_and_8h_absolute_refresh_ceiling(
+    client: AsyncClient, seed_test_users
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.core.security import create_refresh_token, decode_token
+
+    # Non-admin rejected with generic message on Administrator portal
+    emp_admin = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "employee@company.com", "password": "Employee123!", "portal": "admin"},
+    )
+    assert emp_admin.status_code == 401
+    emp_msg = emp_admin.json()["error"]["message"]
+    assert emp_msg == "Invalid credentials or insufficient access"
+
+    # Unknown user returns identical generic message (no enumeration)
+    unknown_admin = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobody@company.com", "password": "WrongPassword1!", "portal": "admin"},
+    )
+    assert unknown_admin.status_code == 401
+    assert unknown_admin.json()["error"]["message"] == emp_msg
+
+    # Admin user succeeds on Administrator portal and receives <= 8h refresh token with abs_exp
+    ok_admin = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@company.com", "password": "Admin123!", "portal": "admin"},
+    )
+    assert ok_admin.status_code == 200
+    assert ok_admin.json()["user"]["role"] == "admin"
+    ref_tok = ok_admin.json()["tokens"]["refresh_token"]
+    ref_claims = decode_token(ref_tok, expected_type="refresh")
+    assert "abs_exp" in ref_claims
+    assert ref_claims["exp"] - ref_claims["iat"] <= 8 * 3600 + 5
+
+    # Expired absolute ceiling blocks refresh even if exp were not expired
+    expired_abs = int((datetime.now(UTC) - timedelta(seconds=10)).timestamp())
+    with pytest.raises(Exception, match="absolute limit"):
+        create_refresh_token(subject=str(seed_test_users["admin"].id), abs_exp=expired_abs)

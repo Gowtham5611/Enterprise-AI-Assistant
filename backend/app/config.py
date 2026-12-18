@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     JWT_PREVIOUS_SECRET_KEY: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_HOURS: int = 8
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     RATE_LIMIT_PER_MINUTE: int = 120
     LOGIN_MAX_FAILURES: int = 5

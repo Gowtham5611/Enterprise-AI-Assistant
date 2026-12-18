@@ -50,14 +50,16 @@ from app.schemas.common import MessageResponse
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-async def _issue_tokens(user: User, redis_client: Any) -> TokenResponse:
+async def _issue_tokens(
+    user: User, redis_client: Any, *, abs_exp: int | None = None
+) -> TokenResponse:
     settings = get_settings()
     access_token = create_access_token(
         subject=str(user.id),
         role=user.role,
         department=user.department,
     )
-    refresh_token, jti, ttl = create_refresh_token(subject=str(user.id))
+    refresh_token, jti, ttl = create_refresh_token(subject=str(user.id), abs_exp=abs_exp)
     await store_refresh_jti(redis_client, str(user.id), jti, ttl)
     return TokenResponse(
         access_token=access_token,
@@ -214,16 +216,27 @@ async def login(
     result = await db.execute(select(User).where(User.email == email_norm))
     user = result.scalar_one_or_none()
 
-    if user is None or not verify_password(payload.password, user.hashed_password):
-        await record_login_failure(redis_client, email_norm)
-        raise UnauthorizedError("Invalid email or password")
-    if getattr(user, "status", "active") == "pending":
-        raise ForbiddenError(
-            "Your account is awaiting administrator approval.",
-            code="ACCOUNT_PENDING",
-        )
-    if not user.is_active or getattr(user, "status", "active") == "disabled":
-        raise UnauthorizedError("Account is deactivated")
+    if payload.portal == "admin":
+        if (
+            user is None
+            or not verify_password(payload.password, user.hashed_password)
+            or user.role != "admin"
+            or not user.is_active
+            or getattr(user, "status", "active") != "active"
+        ):
+            await record_login_failure(redis_client, email_norm)
+            raise UnauthorizedError("Invalid credentials or insufficient access")
+    else:
+        if user is None or not verify_password(payload.password, user.hashed_password):
+            await record_login_failure(redis_client, email_norm)
+            raise UnauthorizedError("Invalid email or password")
+        if getattr(user, "status", "active") == "pending":
+            raise ForbiddenError(
+                "Your account is awaiting administrator approval.",
+                code="ACCOUNT_PENDING",
+            )
+        if not user.is_active or getattr(user, "status", "active") == "disabled":
+            raise UnauthorizedError("Account is deactivated")
 
     await clear_login_failures(redis_client, email_norm)
 
@@ -233,7 +246,7 @@ async def login(
             action="auth.login",
             resource_type="user",
             resource_id=str(user.id),
-            details={"email": user.email},
+            details={"email": user.email, "portal": payload.portal},
             ip_address=get_client_ip(request),
         )
     )
@@ -284,8 +297,10 @@ async def refresh(
     if user is None or not user.is_active:
         raise UnauthorizedError("User not found or inactive")
 
+    raw_abs = decoded.get("abs_exp")
+    abs_exp = int(raw_abs) if raw_abs is not None else None
     await revoke_refresh_jti(redis_client, str(jti))
-    return await _issue_tokens(user, redis_client)
+    return await _issue_tokens(user, redis_client, abs_exp=abs_exp)
 
 
 @router.post("/logout", response_model=MessageResponse)

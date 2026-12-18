@@ -125,10 +125,10 @@ export const authApi = {
         skipAuth: true,
       }
     ),
-  login: (email: string, password: string) =>
+  login: (email: string, password: string, portal: "user" | "admin" = "user") =>
     apiFetch<AuthResponse>("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, portal }),
       skipAuth: true,
     }),
   register: (payload: {

@@ -103,7 +103,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore logout API failure
     } finally {
-      logout();
+      logout({ broadcast: true, reason: "manual" });
       queryClient.clear();
       toast.success("Signed out");
       router.push("/login");

@@ -89,21 +89,37 @@ def create_access_token(
 def create_refresh_token(
     subject: str,
     expires_delta: timedelta | None = None,
+    abs_exp: int | None = None,
 ) -> tuple[str, str, int]:
-    """Create a signed JWT refresh token and return (token, jti, ttl_seconds)."""
+    """Create a signed JWT refresh token enforcing the 8-hour absolute session ceiling."""
     settings = get_settings()
-    delta = expires_delta or timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    expire = datetime.now(UTC) + delta
+    now = datetime.now(UTC)
+    max_delta = timedelta(hours=settings.REFRESH_TOKEN_EXPIRE_HOURS)
+    requested_delta = expires_delta or max_delta
+    effective_delta = min(requested_delta, max_delta) if expires_delta is None else requested_delta
+
+    if abs_exp is not None:
+        abs_dt = datetime.fromtimestamp(abs_exp, tz=UTC)
+        if abs_dt <= now:
+            raise UnauthorizedError("Session absolute limit reached; please sign in again")
+        expire = min(now + effective_delta, abs_dt)
+        final_abs_exp = abs_exp
+    else:
+        expire = now + effective_delta
+        final_abs_exp = int((now + max_delta).timestamp())
+
     jti = str(uuid.uuid4())
     payload: dict[str, Any] = {
         "sub": subject,
         "type": "refresh",
         "jti": jti,
+        "abs_exp": final_abs_exp,
         "exp": expire,
-        "iat": datetime.now(UTC),
+        "iat": now,
     }
     token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
-    return token, jti, int(delta.total_seconds())
+    ttl_seconds = max(1, int((expire - now).total_seconds()))
+    return token, jti, ttl_seconds
 
 
 def decode_token(token: str, expected_type: str | None = None) -> dict[str, Any]:
@@ -133,35 +149,57 @@ def decode_token(token: str, expected_type: str | None = None) -> dict[str, Any]
 
 
 async def store_refresh_jti(redis_client: Any, user_id: str, jti: str, ttl_seconds: int) -> None:
-    """Persist an active refresh token JTI in Redis and index it under the user."""
-    if redis_client is None:
+    """Persist an active refresh token JTI in Redis or DynamoDB cache backend."""
+    if redis_client is not None:
+        await redis_client.setex(f"refresh_jti:{jti}", max(1, ttl_seconds), user_id)
+        await redis_client.sadd(f"user_refresh_jtis:{user_id}", jti)
+        await redis_client.expire(f"user_refresh_jtis:{user_id}", max(1, ttl_seconds))
         return
-    await redis_client.setex(f"refresh_jti:{jti}", ttl_seconds, user_id)
-    await redis_client.sadd(f"user_refresh_jtis:{user_id}", jti)
-    await redis_client.expire(f"user_refresh_jtis:{user_id}", ttl_seconds)
+    from app.services.cache_backend import get_cache_backend
+
+    backend = get_cache_backend(None, purpose="cache")
+    if backend is not None:
+        await backend.set(f"refresh_jti:{jti}", user_id, max(1, ttl_seconds))
 
 
 async def is_refresh_jti_valid(redis_client: Any, jti: str) -> bool:
-    """Check whether a refresh token JTI is active in Redis."""
-    if redis_client is None:
+    """Check whether a refresh token JTI is active."""
+    if redis_client is not None:
+        val = await redis_client.get(f"refresh_jti:{jti}")
+        return val is not None and val != "revoked"
+    from app.services.cache_backend import get_cache_backend
+
+    backend = get_cache_backend(None, purpose="cache")
+    if backend is None:
         return True
-    val = await redis_client.get(f"refresh_jti:{jti}")
-    return val is not None
+    val = await backend.get(f"refresh_jti:{jti}")
+    return val is not None and val != "revoked"
 
 
 async def was_refresh_jti_used(redis_client: Any, jti: str) -> bool:
     """Return True if this JTI was previously rotated/revoked (reuse attack indicator)."""
-    if redis_client is None:
+    if redis_client is not None:
+        return (await redis_client.get(f"refresh_used:{jti}")) is not None
+    from app.services.cache_backend import get_cache_backend
+
+    backend = get_cache_backend(None, purpose="cache")
+    if backend is None:
         return False
-    return (await redis_client.get(f"refresh_used:{jti}")) is not None
+    return (await backend.get(f"refresh_used:{jti}")) is not None
 
 
-async def revoke_refresh_jti(redis_client: Any, jti: str, ttl_seconds: int = 604800) -> None:
+async def revoke_refresh_jti(redis_client: Any, jti: str, ttl_seconds: int = 28800) -> None:
     """Revoke a refresh token JTI and mark it as used for reuse detection."""
-    if redis_client is None:
+    if redis_client is not None:
+        await redis_client.delete(f"refresh_jti:{jti}")
+        await redis_client.setex(f"refresh_used:{jti}", max(1, ttl_seconds), "1")
         return
-    await redis_client.delete(f"refresh_jti:{jti}")
-    await redis_client.setex(f"refresh_used:{jti}", ttl_seconds, "1")
+    from app.services.cache_backend import get_cache_backend
+
+    backend = get_cache_backend(None, purpose="cache")
+    if backend is not None:
+        await backend.set(f"refresh_jti:{jti}", "revoked", max(1, ttl_seconds))
+        await backend.set(f"refresh_used:{jti}", "1", max(1, ttl_seconds))
 
 
 async def revoke_all_user_refresh_tokens(redis_client: Any, user_id: str) -> None:

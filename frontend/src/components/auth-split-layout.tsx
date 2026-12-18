@@ -113,24 +113,27 @@ export function AuthSplitLayout({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Right Auth Column */}
-      <div className="flex flex-1 flex-col">
-        <header className="flex items-center justify-between px-5 py-4 sm:px-8">
-          <div className="lg:hidden">
+      <div className="flex flex-1 flex-col min-w-0">
+        <header className="flex items-center justify-between px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3 sm:px-8">
+          <div className="lg:hidden min-w-0">
             <BrandLogo />
+            <p className="mt-1 text-xs font-medium text-muted-foreground">
+              Ask your company&apos;s documents. Get cited answers.
+            </p>
           </div>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <ThemeToggle compact />
           </div>
         </header>
 
         <main
           id="main-content"
-          className="flex flex-1 items-center justify-center px-4 py-8 sm:px-8"
+          className="flex flex-1 items-center justify-center px-4 py-6 sm:px-8"
         >
           <div className="w-full max-w-md">{children}</div>
         </main>
 
-        <Footer variant="full" />
+        <Footer variant="full" className="pb-[max(1.25rem,env(safe-area-inset-bottom))]" />
       </div>
     </div>
   );

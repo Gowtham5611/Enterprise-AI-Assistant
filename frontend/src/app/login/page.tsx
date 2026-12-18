@@ -4,10 +4,11 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Eye, EyeOff, Lock, Mail } from "lucide-react";
+import { AlertCircle, Eye, EyeOff, Lock, Mail, ShieldCheck, User as UserIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ApiClientError, authApi } from "@/lib/api";
 import { siteConfig } from "@/config/site";
+import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/store/auth";
 import { AuthSplitLayout } from "@/components/auth-split-layout";
 import { Button } from "@/components/ui/button";
@@ -16,10 +17,13 @@ import { Input } from "@/components/ui/input";
 
 const SUPPORT_EMAIL = siteConfig.contactEmail;
 
+type LoginPortal = "user" | "admin";
+
 export default function LoginPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const setAuth = useAuthStore((s) => s.setAuth);
+  const [portal, setPortal] = React.useState<LoginPortal>("user");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
@@ -32,11 +36,17 @@ export default function LoginPage() {
   React.useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      if (params.get("reason") === "expired") {
+      const reason = params.get("reason");
+      if (reason === "expired") {
         setSessionNotice("Session expired, please sign in again.");
+      } else if (reason === "background") {
+        setSessionNotice("Session ended, please sign in again.");
       }
-      if (params.get("reason") === "pending") {
+      if (reason === "pending") {
         setPendingNotice("Request submitted. Your account is awaiting administrator approval.");
+      }
+      if (params.get("portal") === "admin" || (params.get("next") || "").startsWith("/admin")) {
+        setPortal("admin");
       }
     }
     let active = true;
@@ -55,13 +65,24 @@ export default function LoginPage() {
     };
   }, []);
 
+  const handlePortalSwitch = (nextPortal: LoginPortal) => {
+    setPortal(nextPortal);
+    setErrorMsg(null);
+    setPendingNotice(null);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setPendingNotice(null);
     setLoading(true);
     try {
-      const res = await authApi.login(email, password);
+      const res = await authApi.login(email, password, portal);
+      if (portal === "admin" && res.user.role !== "admin") {
+        setErrorMsg("Invalid credentials or insufficient access");
+        toast.error("Invalid credentials or insufficient access");
+        return;
+      }
       queryClient.clear();
       setAuth(res.user, res.tokens);
       toast.success(`Welcome back, ${res.user.name}`);
@@ -70,16 +91,26 @@ export default function LoginPage() {
           ? new URLSearchParams(window.location.search)
           : null;
       const next = params?.get("next");
-      const safeTarget =
-        next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
-      router.push(safeTarget);
+      const safeNext =
+        next && next.startsWith("/") && !next.startsWith("//") ? next : null;
+      if (portal === "admin") {
+        router.push(safeNext && safeNext.startsWith("/admin") ? safeNext : "/admin");
+      } else {
+        router.push(safeNext || "/dashboard");
+      }
     } catch (err) {
-      if (err instanceof ApiClientError && err.code === "ACCOUNT_PENDING") {
+      if (portal === "user" && err instanceof ApiClientError && err.code === "ACCOUNT_PENDING") {
         setPendingNotice(err.message);
         toast.info(err.message);
       } else {
         const msg =
-          err instanceof ApiClientError ? err.message : "Invalid email or password";
+          portal === "admin"
+            ? err instanceof ApiClientError && err.status === 429
+              ? err.message
+              : "Invalid credentials or insufficient access"
+            : err instanceof ApiClientError
+            ? err.message
+            : "Invalid email or password";
         setErrorMsg(msg);
         toast.error(msg);
       }
@@ -91,13 +122,54 @@ export default function LoginPage() {
   return (
     <AuthSplitLayout>
       <Card className="border-border/80 shadow-md">
-        <CardHeader className="space-y-1.5">
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            Sign in to Enterprise AI
-          </h1>
-          <CardDescription>
-            Enter your credentials to access your organization&apos;s knowledge workspace.
-          </CardDescription>
+        <CardHeader className="space-y-3">
+          <div
+            role="tablist"
+            aria-label="Sign-in mode"
+            className="grid grid-cols-2 rounded-xl border border-border bg-surface-subtle p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={portal === "user"}
+              onClick={() => handlePortalSwitch("user")}
+              className={cn(
+                "inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
+                portal === "user"
+                  ? "bg-card text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <UserIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              User
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={portal === "admin"}
+              onClick={() => handlePortalSwitch("admin")}
+              className={cn(
+                "inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
+                portal === "admin"
+                  ? "bg-card text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              Administrator
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">
+              {portal === "admin" ? "Administrator Sign in" : "Sign in to Enterprise AI"}
+            </h1>
+            <CardDescription>
+              {portal === "admin"
+                ? "Sign in with an administrator account to open workspace governance and approvals."
+                : "Enter your credentials to access your organization's knowledge workspace."}
+            </CardDescription>
+          </div>
         </CardHeader>
 
         <CardContent className="space-y-4">
@@ -144,9 +216,10 @@ export default function LoginPage() {
                 <Input
                   id="email"
                   type="email"
+                  inputMode="email"
                   autoComplete="off"
                   placeholder="Enter your work email"
-                  className="pl-9"
+                  className="h-11 pl-9"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -168,7 +241,7 @@ export default function LoginPage() {
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
                   placeholder="Enter your password"
-                  className="pl-9 pr-10"
+                  className="h-11 pl-9 pr-11"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
@@ -177,7 +250,7 @@ export default function LoginPage() {
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? "Hide secret input" : "Show secret input"}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                  className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -188,8 +261,12 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <Button type="submit" className="w-full" loading={loading}>
-              {loading ? "Signing in..." : "Sign in"}
+            <Button type="submit" className="h-11 w-full" loading={loading}>
+              {loading
+                ? "Signing in..."
+                : portal === "admin"
+                ? "Sign in as Administrator"
+                : "Sign in"}
             </Button>
           </form>
 
@@ -212,25 +289,6 @@ export default function LoginPage() {
               .
             </div>
           ) : null}
-
-          <details className="rounded-lg border border-border/70 bg-surface-subtle/50 px-3 py-2 text-xs text-muted-foreground">
-            <summary className="cursor-pointer select-none font-medium text-foreground">
-              Open on your phone
-            </summary>
-            <div className="mt-2 flex items-center gap-3">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/qr-live-demo.png"
-                alt="QR code to open Enterprise AI Assistant on your phone"
-                width={84}
-                height={84}
-                className="rounded border border-border bg-white p-1"
-              />
-              <p className="text-[11px] leading-relaxed">
-                Scan with your phone camera to open the workspace sign-in page on mobile.
-              </p>
-            </div>
-          </details>
         </CardContent>
       </Card>
     </AuthSplitLayout>

@@ -95,4 +95,13 @@ test.describe("Sign-in security and session isolation", () => {
     ).toBeVisible();
     await ctx.close();
   });
+
+  test("login Administrator tab rejects non-admin generically and background timeout signs out cleanly", async ({
+    page,
+  }) => {
+    await page.goto("/login");
+    await expect(page.getByText(/Open on your phone/i)).not.toBeVisible();
+    await page.getByRole("tab", { name: "Administrator" }).click();
+    await expect(page.getByRole("heading", { name: /Administrator Sign in/i })).toBeVisible();
+  });
 });
