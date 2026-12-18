@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -35,9 +36,12 @@ import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
 import { DocumentViewer } from "@/components/documents/document-viewer";
 import { MarkdownContent } from "@/components/markdown-content";
-import { QrScannerDialog } from "@/components/qr/qr-scanner-dialog";
-import { QrShareDialog } from "@/components/qr/qr-share-dialog";
 import { Badge } from "@/components/ui/badge";
+
+const QrScannerDialog = dynamic(
+  () => import("@/components/qr/qr-scanner-dialog").then((m) => m.QrScannerDialog),
+  { ssr: false }
+);
 import { Button } from "@/components/ui/button";
 import { Dialog, Drawer } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -556,7 +560,6 @@ export function ChatWorkspace({
   >([]);
   const [uploadingAttachment, setUploadingAttachment] = React.useState(false);
   const [qrScannerOpen, setQrScannerOpen] = React.useState(false);
-  const [shareCitationQr, setShareCitationQr] = React.useState<CitationItem | null>(null);
   const [llmError, setLlmError] = React.useState<string | null>(null);
   const [activeCitation, setActiveCitation] = React.useState<CitationItem | null>(null);
   const [feedbackModal, setFeedbackModal] = React.useState<{
@@ -572,6 +575,12 @@ export function ChatWorkspace({
   const stickyScrollRef = React.useRef(true);
 
   React.useEffect(() => {
+    const onOpenQr = () => setQrScannerOpen(true);
+    window.addEventListener("open-qr-scanner", onOpenQr);
+    return () => window.removeEventListener("open-qr-scanner", onOpenQr);
+  }, []);
+
+  React.useEffect(() => {
     try {
       const saved = window.sessionStorage.getItem(`chat_mode_${user?.id || "anon"}`);
       if (saved === "concise" || saved === "detailed") {
@@ -581,6 +590,12 @@ export function ChatWorkspace({
       // ignore storage errors
     }
   }, [user?.id]);
+
+  React.useEffect(() => {
+    const onOpenQr = () => setQrScannerOpen(true);
+    window.addEventListener("open-qr-scanner", onOpenQr);
+    return () => window.removeEventListener("open-qr-scanner", onOpenQr);
+  }, []);
 
   React.useEffect(() => {
     if (stickyScrollRef.current && scrollRef.current) {
@@ -641,6 +656,12 @@ export function ChatWorkspace({
     queryFn: () =>
       apiFetch<ConversationDetail>(`/chat/conversations/${conversationId}`),
   });
+
+  React.useEffect(() => {
+    const onOpenQr = () => setQrScannerOpen(true);
+    window.addEventListener("open-qr-scanner", onOpenQr);
+    return () => window.removeEventListener("open-qr-scanner", onOpenQr);
+  }, []);
 
   React.useEffect(() => {
     if (detailQuery.data) {
@@ -1245,6 +1266,7 @@ export function ChatWorkspace({
                 onClick={() => setQrScannerOpen(true)}
                 aria-label="Scan QR code"
                 title="Scan a QR code from camera or image"
+                data-testid="chat-scan-qr"
               >
                 <QrCode className="h-4 w-4" />
               </Button>
@@ -1363,7 +1385,6 @@ export function ChatWorkspace({
                     highlightBbox={activeCitation.bbox}
                     sourceType={activeCitation.source_type}
                     extractedPages={citationDocQuery.data?.extracted_pages || []}
-                    onShareQr={() => setShareCitationQr(activeCitation)}
                   />
                 </div>
               )}
@@ -1380,21 +1401,6 @@ export function ChatWorkspace({
               prev ? `${prev}\n${qrPayload}` : `Explain this QR code payload: ${qrPayload}`
             );
           }}
-        />
-
-        <QrShareDialog
-          open={Boolean(shareCitationQr)}
-          onClose={() => setShareCitationQr(null)}
-          title={
-            shareCitationQr
-              ? `${shareCitationQr.filename} (Page ${shareCitationQr.page})`
-              : "Citation"
-          }
-          deepLinkPath={
-            shareCitationQr
-              ? `/documents?doc=${shareCitationQr.document_id}&page=${shareCitationQr.page}`
-              : "/documents"
-          }
         />
 
         {/* Rename Conversation Dialog */}

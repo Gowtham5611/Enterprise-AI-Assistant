@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
@@ -13,6 +13,7 @@ import {
   LogOut,
   MessageSquare,
   Moon,
+  QrCode,
   Search,
   Server,
   Settings,
@@ -46,6 +47,7 @@ export function CommandPalette({
   onSignOut: () => void;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const isDark = useResolvedDark();
   const toggleTheme = useThemeStore((s) => s.toggle);
   const [query, setQuery] = React.useState("");
@@ -89,6 +91,20 @@ export function CommandPalette({
       },
     ];
 
+    if (pathname?.startsWith("/chat") || pathname?.startsWith("/documents")) {
+      base.splice(6, 0, {
+        id: "scan-qr",
+        label: "Scan QR Code",
+        category: "Actions",
+        keywords: "qr camera barcode scan",
+        icon: QrCode,
+        onSelect: () => {
+          onClose();
+          window.dispatchEvent(new CustomEvent("open-qr-scanner"));
+        },
+      });
+    }
+
     if (isAdmin) {
       base.splice(
         6,
@@ -105,7 +121,7 @@ export function CommandPalette({
     }
 
     return base;
-  }, [isAdmin, isDark, onClose, onSignOut, router, toggleTheme]);
+  }, [isAdmin, isDark, onClose, onSignOut, pathname, router, toggleTheme]);
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase();

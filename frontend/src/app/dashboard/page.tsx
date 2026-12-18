@@ -278,7 +278,7 @@ export default function DashboardPage() {
                     <div className="min-w-0">
                       <p className="text-sm font-medium">Cited RAG Chat</p>
                       <p className="truncate text-xs text-muted-foreground">
-                        Query indexed documents
+                        Ask a question about one document
                       </p>
                     </div>
                   </div>

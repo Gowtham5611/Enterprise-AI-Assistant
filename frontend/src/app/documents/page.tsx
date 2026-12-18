@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QrCode, RefreshCw, Search, Trash2, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
@@ -11,9 +12,16 @@ import {
   type DocumentItem,
 } from "@/components/documents/documents-table";
 import { DocumentViewer } from "@/components/documents/document-viewer";
-import { QrScannerDialog } from "@/components/qr/qr-scanner-dialog";
-import { QrShareDialog } from "@/components/qr/qr-share-dialog";
 import { Button } from "@/components/ui/button";
+
+const QrScannerDialog = dynamic(
+  () => import("@/components/qr/qr-scanner-dialog").then((m) => m.QrScannerDialog),
+  { ssr: false }
+);
+const QrShareDialog = dynamic(
+  () => import("@/components/qr/qr-share-dialog").then((m) => m.QrShareDialog),
+  { ssr: false }
+);
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, Drawer } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -256,6 +264,12 @@ export default function DocumentsPage() {
   const docs = React.useMemo(() => docsQuery.data?.items ?? [], [docsQuery.data?.items]);
 
   React.useEffect(() => {
+    const onOpenQr = () => setQrScannerOpen(true);
+    window.addEventListener("open-qr-scanner", onOpenQr);
+    return () => window.removeEventListener("open-qr-scanner", onOpenQr);
+  }, []);
+
+  React.useEffect(() => {
     if (typeof window === "undefined" || docs.length === 0) return;
     const params = new URLSearchParams(window.location.search);
     const targetId = params.get("doc");
@@ -276,26 +290,27 @@ export default function DocumentsPage() {
             breadcrumbs={[{ label: "Workspace", href: "/dashboard" }, { label: "Documents" }]}
             title="Documents"
             description="Upload PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, or images (PNG, JPG, WEBP) with role-based visibility."
-            actions={
+          />
+
+          {/* Upload Dropzone Card */}
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+              <div>
+                <CardTitle>Upload Documents</CardTitle>
+                <CardDescription>
+                  Default visibility is private unless shared with a department or organization.
+                </CardDescription>
+              </div>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => setQrScannerOpen(true)}
+                data-testid="documents-scan-qr"
               >
                 <QrCode className="h-4 w-4" aria-hidden="true" />
                 Scan QR
               </Button>
-            }
-          />
-
-          {/* Upload Dropzone Card */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Upload Documents</CardTitle>
-              <CardDescription>
-                Default visibility is private unless shared with a department or organization.
-              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-3">
