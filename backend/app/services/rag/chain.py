@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -28,7 +29,12 @@ from app.services.rag.citations import (
     filter_citations_used,
     format_context_for_llm,
 )
-from app.services.rag.guardrails import check_faithfulness, mask_pii, strip_prompt_injection
+from app.services.rag.guardrails import (
+    check_faithfulness,
+    fast_lexical_faithfulness,
+    mask_pii,
+    strip_prompt_injection,
+)
 from app.services.retrieval.cache import get_cached_answer, set_cached_answer
 from app.services.retrieval.embeddings import embed_query_cached, get_active_embedding_provider
 from app.services.retrieval.hybrid import hybrid_retrieve
@@ -84,6 +90,31 @@ async def _check_monthly_token_limit(db: AsyncSession, user: User) -> tuple[bool
     return used < limit, used, limit
 
 
+async def _async_verify_message_faithfulness(
+    message_id: uuid.UUID,
+    answer_text: str,
+    context_str: str,
+    helper_llm: Any,
+) -> None:
+    """Run deep LLM faithfulness check asynchronously after the stream completes."""
+    try:
+        from app.db.session import async_session_factory
+
+        faithful, score, _reason = await check_faithfulness(answer_text, context_str, helper_llm)
+        status = (
+            "verified"
+            if faithful and score >= 0.7
+            else ("partially_verified" if score >= 0.4 else "unverified")
+        )
+        async with async_session_factory() as bg_db:
+            msg = await bg_db.get(Message, message_id)
+            if msg is not None:
+                msg.verification_status = status
+                await bg_db.commit()
+    except Exception as exc:
+        logger.debug("async_faithfulness_update_skipped", error=str(exc))
+
+
 async def stream_rag_chat(
     db: AsyncSession,
     redis_client: Any,
@@ -113,11 +144,19 @@ async def stream_rag_chat(
             scope_uuids.append(uuid.UUID(did))
         except ValueError:
             pass
+
+    init_stage = (
+        f"searching {len(scope_doc_ids)} document{'s' if len(scope_doc_ids) != 1 else ''}"
+        if scope_doc_ids
+        else "searching documents"
+    )
+    yield _sse_event("status", {"stage": init_stage})
+
     try:
         llm = get_llm_provider()
         helper_llm = get_helper_llm_provider()
         emb_provider = await get_active_embedding_provider(db)
-        q_vec = embed_query_cached(emb_provider, question)
+        q_vec = await asyncio.to_thread(embed_query_cached, emb_provider, question)
     except Exception as exc:
         logger.error("rag_init_failed", error=str(exc))
         yield _sse_event(
@@ -277,14 +316,13 @@ async def stream_rag_chat(
             logger.warning("sql_router_failed", error=str(exc))
 
         # 3. Hybrid retrieval + Cross-encoder Rerank + Dedup
-        stage_label = (
-            f"searching {len(scope_doc_ids)} document{'s' if len(scope_doc_ids) != 1 else ''}"
-            if scope_doc_ids
-            else "searching documents"
-        )
-        yield _sse_event("status", {"stage": stage_label})
         t_ret = time.perf_counter()
-        cand_k = 60 if detail_mode == "detailed" else get_settings().RETRIEVAL_TOP_K_CANDIDATES
+        if detail_mode == "detailed":
+            cand_k = 60
+        elif scope_doc_ids and len(scope_doc_ids) <= 3:
+            cand_k = min(20, get_settings().RETRIEVAL_TOP_K_CANDIDATES)
+        else:
+            cand_k = get_settings().RETRIEVAL_TOP_K_CANDIDATES
         candidates = await hybrid_retrieve(
             db,
             user,
@@ -294,6 +332,7 @@ async def stream_rag_chat(
             top_k_candidates=cand_k,
             query_type=query_type,
             expanded_queries_out=expanded_queries,
+            prefetched_query_vector=q_vec if rewritten.strip() == question.strip() else None,
         )
         if scope_set:
             candidates = [c for c in candidates if str(c.document_id) in scope_set]
@@ -588,8 +627,8 @@ async def stream_rag_chat(
             )
             verification_status = "unverified"
         else:
-            faithful, faith_score, faith_reason = await check_faithfulness(
-                answer_text, context_str, helper_llm
+            faithful, faith_score, faith_reason = fast_lexical_faithfulness(
+                answer_text, context_str
             )
             if faithful and faith_score >= 0.7:
                 verification_status = "verified"
@@ -714,6 +753,16 @@ async def stream_rag_chat(
                 "debug_info": debug_info,
             },
         )
+        if (
+            sanitized_chunks
+            and not get_settings().is_aws_mode
+            and getattr(helper_llm, "model_name", "mock") != "mock"
+        ):
+            asyncio.create_task(
+                _async_verify_message_faithfulness(
+                    assistant_msg.id, answer_text, context_str, helper_llm
+                )
+            )
     except Exception as exc:
         logger.exception("rag_stream_error", error=str(exc))
         yield _sse_event("error", {"message": str(exc)})

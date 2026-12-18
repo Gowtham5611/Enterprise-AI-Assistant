@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -157,7 +159,16 @@ async def rerank_chunks(
     threshold = settings.RETRIEVAL_SCORE_THRESHOLD if score_threshold is None else score_threshold
 
     model_name = await get_active_reranker_model_name(db)
-    model = _load_cross_encoder(model_name)
+    use_cross_encoder = True
+    if (
+        settings.is_aws_mode
+        and not Path(model_name).exists()
+        and os.getenv("FORCE_CROSS_ENCODER", "").lower() != "true"
+    ):
+        # Avoid multi-second cold-start ONNX/PyTorch model init on Lambda; use instant lexical+RRF.
+        use_cross_encoder = False
+
+    model = _load_cross_encoder(model_name) if use_cross_encoder else None
 
     scored: list[tuple[RetrievedChunk, float]] = []
     if model is not None:

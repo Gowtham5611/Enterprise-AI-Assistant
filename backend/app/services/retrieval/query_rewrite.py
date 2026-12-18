@@ -159,14 +159,30 @@ def extract_keywords(question: str) -> str:
     return " ".join(kept) if kept else question.strip()
 
 
+_FOLLOWUP_PRONOUN_RE = re.compile(
+    r"\b(it|its|they|their|them|that|those|this|these|same|above|previous|former|latter|he|she|his|her)\b",
+    re.I,
+)
+_FOLLOWUP_PREFIX_RE = re.compile(
+    r"^\s*(and\b|also\b|what about\b|how about\b|tell me more\b|explain further\b|elaborate\b)",
+    re.I,
+)
+
+
 async def rewrite_and_classify_query(
     question: str,
     history: list[dict[str, str]],
     llm: LLMProvider | None,
 ) -> tuple[str, str]:
-    """Single helper call for follow-up rewrite + classification; zero LLM calls on first turn."""
+    """Rewrite/classify query; use instant rules on first turn or self-contained short queries."""
     q = question.strip()
     if not history or llm is None:
+        return q, classify_query(q)
+    if (
+        len(q.split()) <= 8
+        and not _FOLLOWUP_PRONOUN_RE.search(q)
+        and not _FOLLOWUP_PREFIX_RE.match(q)
+    ):
         return q, classify_query(q)
 
     formatted_history = "\n".join(

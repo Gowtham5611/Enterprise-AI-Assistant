@@ -125,6 +125,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         self.dimension = dimension or settings.EMBEDDING_DIMENSION
         self.batch_size = max(1, int(batch_size or settings.GEMINI_EMBED_BATCH_SIZE))
         self._limiter = limiter
+        self._genai_client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._genai_client is None:
+            from google import genai
+
+            self._genai_client = genai.Client(api_key=self.api_key)
+        return self._genai_client
 
     def _get_limiter(self) -> Any:
         if self._limiter is not None:
@@ -134,9 +142,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         return get_embedding_rate_limiter()
 
     def _call_batch_api(self, batch: list[str]) -> list[list[float]]:
-        from google import genai
-
-        client = genai.Client(api_key=self.api_key)
+        client = self._get_client()
         resp = client.models.embed_content(
             model=self.model,
             contents=batch if len(batch) > 1 else batch[0],
@@ -273,9 +279,15 @@ _cached_sparse_model: Any = None
 _query_vec_cache: dict[str, list[float]] = {}
 
 
+def _provider_cache_prefix(provider: EmbeddingProvider) -> str:
+    name = type(provider).__name__
+    model = getattr(provider, "model", getattr(provider, "model_name", ""))
+    return f"{name}:{model}"
+
+
 def embed_query_cached(provider: EmbeddingProvider, text: str) -> list[float]:
     """Embed a query with an in-memory LRU-style cache (max 512 entries)."""
-    key = f"{type(provider).__name__}:{getattr(provider, 'model_name', '')}:{text}"
+    key = f"{_provider_cache_prefix(provider)}:{text}"
     if key in _query_vec_cache:
         return _query_vec_cache[key]
     vec = provider.embed_query(text)
@@ -283,6 +295,32 @@ def embed_query_cached(provider: EmbeddingProvider, text: str) -> list[float]:
         _query_vec_cache.clear()
     _query_vec_cache[key] = vec
     return vec
+
+
+def embed_queries_cached(provider: EmbeddingProvider, texts: list[str]) -> list[list[float]]:
+    """Embed multiple queries reusing cached query vectors wherever already present."""
+    if not texts:
+        return []
+    prefix = _provider_cache_prefix(provider)
+    out: list[list[float] | None] = [None] * len(texts)
+    missing_indices: list[int] = []
+    missing_texts: list[str] = []
+    for idx, t in enumerate(texts):
+        key = f"{prefix}:{t}"
+        cached = _query_vec_cache.get(key)
+        if cached is not None:
+            out[idx] = cached
+        else:
+            missing_indices.append(idx)
+            missing_texts.append(t)
+    if missing_texts:
+        vecs = provider.embed_queries(missing_texts)
+        if len(_query_vec_cache) >= 512:
+            _query_vec_cache.clear()
+        for idx, t, v in zip(missing_indices, missing_texts, vecs, strict=False):
+            _query_vec_cache[f"{prefix}:{t}"] = v
+            out[idx] = v
+    return [v if v is not None else provider.embed_query(texts[i]) for i, v in enumerate(out)]
 
 
 def get_embedding_provider(model_override: str | None = None) -> EmbeddingProvider:

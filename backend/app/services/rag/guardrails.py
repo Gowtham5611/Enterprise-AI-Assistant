@@ -63,3 +63,29 @@ async def check_faithfulness(
     except Exception as exc:
         logger.warning("faithfulness_check_failed", error=str(exc))
     return True, 0.85, "Default pass on parser fallback"
+
+
+_FACT_TOKEN_RE = re.compile(r"[a-zA-Z0-9%.]{3,}")
+
+
+def fast_lexical_faithfulness(answer: str, context: str) -> tuple[bool, float, str]:
+    """Zero-latency lexical grounding estimator so SSE streams finish cleanly without blocking."""
+    ans = answer.strip()
+    ctx = context.strip()
+    if not ctx:
+        is_abstain = "could not find this in the available documents" in ans.lower()
+        return (is_abstain, 1.0 if is_abstain else 0.0, "No context available")
+    if "could not find this in the available documents" in ans.lower():
+        return (True, 1.0, "Refused cleanly due to insufficient context")
+
+    # Strip trailing citation tags so overlap measures factual tokens cleanly
+    cleaned_ans = re.sub(r"\[[^\[\]]+,\s*\d+\]", " ", ans.lower())
+    ans_tokens = set(_FACT_TOKEN_RE.findall(cleaned_ans))
+    ctx_tokens = set(_FACT_TOKEN_RE.findall(ctx.lower()))
+    if not ans_tokens:
+        return (True, 0.75, "Lexical fast check passed")
+    overlap = len(ans_tokens & ctx_tokens) / max(1, min(len(ans_tokens), 40))
+    score = round(min(1.0, max(0.35, overlap * 1.45)), 2)
+    faithful = score >= 0.45
+    reason = "Grounded in retrieved passages" if faithful else "Partially supported by context"
+    return (faithful, score, reason)

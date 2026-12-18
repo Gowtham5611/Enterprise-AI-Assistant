@@ -6,6 +6,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import httpx
 
@@ -128,6 +129,15 @@ class OpenAIProvider(LLMProvider):
     def __init__(self, api_key: str, model: str) -> None:
         self.api_key = api_key
         self.model_name = model
+        self._http_client: httpx.AsyncClient | None = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                timeout=90.0,
+                limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+            )
+        return self._http_client
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         import asyncio
@@ -147,39 +157,39 @@ class OpenAIProvider(LLMProvider):
                 await asyncio.to_thread(
                     get_llm_rate_limiter().acquire, est_tokens, is_query=True
                 )
-                async with httpx.AsyncClient(timeout=90.0) as client:
-                    res = await client.post(
-                        self.endpoint_url,
-                        headers={"Authorization": f"Bearer {self.api_key}"},
-                        json={
-                            "model": self.model_name,
-                            "messages": [
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                            "temperature": 0.1,
-                        },
-                    )
-                    if res.status_code in {429, 500, 502, 503, 504} and attempt < 3:
-                        hint = None
-                        if res.status_code == 429:
-                            ra = res.headers.get("retry-after") or res.headers.get("Retry-After")
-                            if ra:
-                                try:
-                                    hint = float(ra)
-                                except ValueError:
-                                    hint = None
-                            if hint is None:
-                                try:
-                                    hint = extract_retry_delay_seconds(RuntimeError(res.text))
-                                except Exception:
-                                    hint = None
-                        base = hint if hint is not None else 0.5 * (2**attempt)
-                        wait_s = base + random.uniform(0.1, 0.75)
-                        await asyncio.sleep(min(60.0, wait_s))
-                        continue
-                    res.raise_for_status()
-                    return str(res.json()["choices"][0]["message"]["content"])
+                client = self._get_http_client()
+                res = await client.post(
+                    self.endpoint_url,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "temperature": 0.1,
+                    },
+                )
+                if res.status_code in {429, 500, 502, 503, 504} and attempt < 3:
+                    hint = None
+                    if res.status_code == 429:
+                        ra = res.headers.get("retry-after") or res.headers.get("Retry-After")
+                        if ra:
+                            try:
+                                hint = float(ra)
+                            except ValueError:
+                                hint = None
+                        if hint is None:
+                            try:
+                                hint = extract_retry_delay_seconds(RuntimeError(res.text))
+                            except Exception:
+                                hint = None
+                    base = hint if hint is not None else 0.5 * (2**attempt)
+                    wait_s = base + random.uniform(0.1, 0.75)
+                    await asyncio.sleep(min(60.0, wait_s))
+                    continue
+                res.raise_for_status()
+                return str(res.json()["choices"][0]["message"]["content"])
             except Exception as exc:
                 last_exc = exc
                 if attempt < 3 and _is_transient_error(exc):
@@ -206,23 +216,21 @@ class OpenAIProvider(LLMProvider):
 
         est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
         await asyncio.to_thread(get_llm_rate_limiter().acquire, est_tokens, is_query=True)
-        async with (
-            httpx.AsyncClient(timeout=90.0) as client,
-            client.stream(
-                "POST",
-                self.endpoint_url,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": self.model_name,
-                    "stream": True,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    "temperature": 0.1,
-                },
-            ) as res,
-        ):
+        client = self._get_http_client()
+        async with client.stream(
+            "POST",
+            self.endpoint_url,
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={
+                "model": self.model_name,
+                "stream": True,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.1,
+            },
+        ) as res:
             res.raise_for_status()
             async for line in res.aiter_lines():
                 if not line.startswith("data: "):
@@ -245,12 +253,19 @@ class GeminiProvider(LLMProvider):
     def __init__(self, api_key: str, model: str) -> None:
         self.api_key = api_key
         self.model_name = model
+        self._genai_client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._genai_client is None:
+            from google import genai
+
+            self._genai_client = genai.Client(api_key=self.api_key)
+        return self._genai_client
 
     async def generate(self, system_prompt: str, user_prompt: str) -> str:
         import asyncio
         import random
 
-        from google import genai
         from google.genai import types
 
         from app.services.retrieval.embed_limiter import (
@@ -263,7 +278,7 @@ class GeminiProvider(LLMProvider):
         def _call() -> str:
             est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
             get_llm_rate_limiter().acquire(est_tokens, is_query=True)
-            client = genai.Client(api_key=self.api_key)
+            client = self._get_client()
             resp = client.models.generate_content(
                 model=self.model_name,
                 contents=user_prompt,
@@ -298,7 +313,6 @@ class GeminiProvider(LLMProvider):
         import asyncio
         import threading
 
-        from google import genai
         from google.genai import types
 
         from app.services.retrieval.embed_limiter import (
@@ -313,7 +327,7 @@ class GeminiProvider(LLMProvider):
             try:
                 est_tokens = estimate_tokens_for_texts([system_prompt, user_prompt])
                 get_llm_rate_limiter().acquire(est_tokens, is_query=True)
-                client = genai.Client(api_key=self.api_key)
+                client = self._get_client()
                 stream = client.models.generate_content_stream(
                     model=self.model_name,
                     contents=user_prompt,

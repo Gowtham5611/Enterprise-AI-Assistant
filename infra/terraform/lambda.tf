@@ -71,7 +71,7 @@ resource "aws_lambda_function" "api" {
   s3_key           = var.artifacts_bucket != "" ? "artifacts/api.zip" : null
   source_code_hash = try(filebase64sha256("${local.lambda_builds_dir}/api.zip"), null)
   layers           = [aws_lambda_layer_version.deps.arn, aws_lambda_layer_version.media.arn]
-  memory_size      = 512
+  memory_size      = 1024
   timeout          = 60
 
   environment {

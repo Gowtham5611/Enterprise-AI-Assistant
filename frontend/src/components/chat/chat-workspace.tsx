@@ -34,7 +34,6 @@ import {
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
-import { DocumentViewer } from "@/components/documents/document-viewer";
 import {
   DocumentScopeChips,
   DocumentScopeSelector,
@@ -43,6 +42,10 @@ import {
 import { MarkdownContent } from "@/components/markdown-content";
 import { Badge } from "@/components/ui/badge";
 
+const DocumentViewer = dynamic(
+  () => import("@/components/documents/document-viewer").then((m) => m.DocumentViewer),
+  { ssr: false }
+);
 const QrScannerDialog = dynamic(
   () => import("@/components/qr/qr-scanner-dialog").then((m) => m.QrScannerDialog),
   { ssr: false }
@@ -192,7 +195,7 @@ function isMissingEvidence(text: string): boolean {
   );
 }
 
-export function ChatMessageBubble({
+export const ChatMessageBubble = React.memo(function ChatMessageBubble({
   message,
   onSelectCitation,
   onFeedback,
@@ -544,7 +547,7 @@ export function ChatMessageBubble({
       )}
     </div>
   );
-}
+});
 
 export function ChatWorkspace({
   conversationId: rawConversationId,
@@ -567,6 +570,7 @@ export function ChatWorkspace({
   const user = useAuthStore((s) => s.user);
 
   const [messages, setMessages] = React.useState<ChatMessageItem[]>([]);
+  const [visibleLimit, setVisibleLimit] = React.useState<number>(40);
   const [input, setInput] = React.useState("");
   const [convSearch, setConvSearch] = React.useState("");
   const [historyOpen, setHistoryOpen] = React.useState(false);
@@ -690,6 +694,10 @@ export function ChatWorkspace({
     queryFn: () =>
       apiFetch<ConversationDetail>(`/chat/conversations/${conversationId}`),
   });
+
+  React.useEffect(() => {
+    setVisibleLimit(40);
+  }, [conversationId]);
 
   React.useEffect(() => {
     if (detailQuery.data) {
@@ -876,6 +884,43 @@ export function ChatWorkspace({
       const decoder = new TextDecoder();
       let buffer = "";
       let currentEvent = "message";
+      let pendingTokens = "";
+      let flushTimer: number | null = null;
+      let flushRaf: number | null = null;
+
+      const flushPendingTokens = () => {
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        if (flushRaf !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(flushRaf);
+          flushRaf = null;
+        }
+        if (!pendingTokens) return;
+        const chunk = pendingTokens;
+        pendingTokens = "";
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, content: m.content + chunk } : m
+          )
+        );
+      };
+
+      const scheduleTokenFlush = () => {
+        if (flushTimer !== null || flushRaf !== null) return;
+        if (typeof window.requestAnimationFrame === "function") {
+          flushRaf = window.requestAnimationFrame(() => {
+            flushRaf = null;
+            flushPendingTokens();
+          });
+        } else {
+          flushTimer = window.setTimeout(() => {
+            flushTimer = null;
+            flushPendingTokens();
+          }, 50);
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -894,20 +939,18 @@ export function ChatWorkspace({
               setStreamStage(String(payload.stage || ""));
             } else if (currentEvent === "token") {
               setStreamStage("");
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantMsgId
-                    ? { ...m, content: m.content + payload.token }
-                    : m
-                )
-              );
+              pendingTokens += String(payload.token ?? "");
+              scheduleTokenFlush();
             } else if (currentEvent === "replace") {
+              pendingTokens = "";
+              flushPendingTokens();
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId ? { ...m, content: payload.content || "" } : m
                 )
               );
             } else if (currentEvent === "citations") {
+              flushPendingTokens();
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId
@@ -916,6 +959,7 @@ export function ChatWorkspace({
                 )
               );
             } else if (currentEvent === "done") {
+              flushPendingTokens();
               setLlmError(null);
               setMessages((prev) =>
                 prev.map((m) =>
@@ -940,6 +984,7 @@ export function ChatWorkspace({
                 router.replace(`/chat/${payload.conversation_id}`);
               }
             } else if (currentEvent === "error") {
+              flushPendingTokens();
               const msg = payload.message || "Chat error";
               setLlmError(msg);
               toast.error(msg);
@@ -947,6 +992,7 @@ export function ChatWorkspace({
           }
         }
       }
+      flushPendingTokens();
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         toast.error(err instanceof Error ? err.message : "Failed to stream answer");
@@ -1212,22 +1258,39 @@ export function ChatWorkspace({
                   </div>
                 </div>
               ) : (
-                messages.map((m, idx) => (
-                  <ChatMessageBubble
-                    key={m.id}
-                    message={m}
-                    onSelectCitation={(c) => setActiveCitation(c)}
-                    onPromoteAttachment={handlePromoteAttachment}
-                    onFeedback={(messageId, rating) =>
-                      setFeedbackModal({ messageId, rating })
-                    }
-                    onRegenerate={
-                      m.role === "assistant" && idx === messages.length - 1
-                        ? handleRegenerate
-                        : undefined
-                    }
-                  />
-                ))
+                <>
+                  {messages.length > visibleLimit && (
+                    <div className="flex justify-center pb-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setVisibleLimit((prev) => prev + 40)}
+                      >
+                        Show earlier messages ({messages.length - visibleLimit} hidden)
+                      </Button>
+                    </div>
+                  )}
+                  {(messages.length > visibleLimit
+                    ? messages.slice(messages.length - visibleLimit)
+                    : messages
+                  ).map((m, idx, visibleArr) => (
+                    <ChatMessageBubble
+                      key={m.id}
+                      message={m}
+                      onSelectCitation={(c) => setActiveCitation(c)}
+                      onPromoteAttachment={handlePromoteAttachment}
+                      onFeedback={(messageId, rating) =>
+                        setFeedbackModal({ messageId, rating })
+                      }
+                      onRegenerate={
+                        m.role === "assistant" && idx === visibleArr.length - 1
+                          ? handleRegenerate
+                          : undefined
+                      }
+                    />
+                  ))}
+                </>
               )}
             </div>
 

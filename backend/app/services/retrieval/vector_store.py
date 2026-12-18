@@ -37,6 +37,7 @@ logger = get_logger(__name__)
 
 _qdrant_client: QdrantClient | None = None
 _text_hash_index_ensured: set[str] = set()
+_verified_collections: set[str] = set()
 
 
 @dataclass
@@ -122,6 +123,7 @@ def set_qdrant_client(client: QdrantClient | None) -> None:
     global _qdrant_client
     _qdrant_client = client
     _text_hash_index_ensured.clear()
+    _verified_collections.clear()
 
 
 def ensure_collection(vector_size: int = 384) -> str:
@@ -161,7 +163,9 @@ def ensure_collection(vector_size: int = 384) -> str:
             )
         logger.info("qdrant_collection_created", collection=collection, dim=vector_size)
         _text_hash_index_ensured.add(collection)
+        _verified_collections.add(collection)
     elif collection not in _text_hash_index_ensured:
+        _verified_collections.add(collection)
         try:
             client.create_payload_index(
                 collection_name=collection,
@@ -476,6 +480,16 @@ def _point_to_hit(point: Any) -> RetrievedChunk:
     )
 
 
+def _collection_exists(client: QdrantClient, collection_name: str) -> bool:
+    if collection_name in _verified_collections:
+        return True
+    existing = [c.name for c in client.get_collections().collections]
+    if collection_name in existing:
+        _verified_collections.add(collection_name)
+        return True
+    return False
+
+
 def search_dense(
     user: User,
     query_vector: list[float],
@@ -485,19 +499,22 @@ def search_dense(
     """Run permission-filtered dense vector search."""
     settings = get_settings()
     client = get_qdrant_client()
-    existing = [c.name for c in client.get_collections().collections]
-    if settings.QDRANT_COLLECTION not in existing:
+    if not _collection_exists(client, settings.QDRANT_COLLECTION):
         return []
 
     q_filter = build_qdrant_permission_filter(user, document_ids=document_ids)
-    resp = client.query_points(
-        collection_name=settings.QDRANT_COLLECTION,
-        query=query_vector,
-        using="dense",
-        query_filter=q_filter,
-        limit=limit,
-        with_payload=True,
-    )
+    try:
+        resp = client.query_points(
+            collection_name=settings.QDRANT_COLLECTION,
+            query=query_vector,
+            using="dense",
+            query_filter=q_filter,
+            limit=limit,
+            with_payload=True,
+        )
+    except Exception:
+        _verified_collections.discard(settings.QDRANT_COLLECTION)
+        raise
     return [_point_to_hit(p) for p in resp.points]
 
 
@@ -511,17 +528,20 @@ def search_sparse(
     """Run permission-filtered sparse BM25 vector search."""
     settings = get_settings()
     client = get_qdrant_client()
-    existing = [c.name for c in client.get_collections().collections]
-    if settings.QDRANT_COLLECTION not in existing:
+    if not _collection_exists(client, settings.QDRANT_COLLECTION):
         return []
 
     q_filter = build_qdrant_permission_filter(user, document_ids=document_ids)
-    resp = client.query_points(
-        collection_name=settings.QDRANT_COLLECTION,
-        query=SparseVector(indices=sparse_indices, values=sparse_values),
-        using="sparse",
-        query_filter=q_filter,
-        limit=limit,
-        with_payload=True,
-    )
+    try:
+        resp = client.query_points(
+            collection_name=settings.QDRANT_COLLECTION,
+            query=SparseVector(indices=sparse_indices, values=sparse_values),
+            using="sparse",
+            query_filter=q_filter,
+            limit=limit,
+            with_payload=True,
+        )
+    except Exception:
+        _verified_collections.discard(settings.QDRANT_COLLECTION)
+        raise
     return [_point_to_hit(p) for p in resp.points]

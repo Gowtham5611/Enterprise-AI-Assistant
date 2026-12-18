@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +15,11 @@ from app.services.ingestion.kv_extractor import (
     fuzzy_token_score,
 )
 from app.services.llm.provider import LLMProvider
-from app.services.retrieval.embeddings import encode_sparse_bm25, get_active_embedding_provider
+from app.services.retrieval.embeddings import (
+    embed_queries_cached,
+    encode_sparse_bm25,
+    get_active_embedding_provider,
+)
 from app.services.retrieval.query_rewrite import expand_queries
 from app.services.retrieval.vector_store import RetrievedChunk, search_dense, search_sparse
 
@@ -84,10 +90,13 @@ async def hybrid_retrieve(
     top_k_candidates: int | None = None,
     query_type: str | None = None,
     expanded_queries_out: list[str] | None = None,
+    prefetched_query_vector: list[float] | None = None,
 ) -> list[RetrievedChunk]:
     """Run multi-query hybrid dense + BM25 search with RRF fusion and permission filtering."""
     settings = get_settings()
     top_n = top_k_candidates or settings.RETRIEVAL_TOP_K_CANDIDATES
+    if document_ids and len(document_ids) <= 3 and top_k_candidates is None:
+        top_n = min(top_n, 20)
 
     expanded_q = expand_query_with_glossary(query)
     queries = await expand_queries(expanded_q, llm)
@@ -97,14 +106,39 @@ async def hybrid_retrieve(
 
     provider = await get_active_embedding_provider(db)
 
-    dense_vecs = provider.embed_queries(queries)
-    sparse_vecs = encode_sparse_bm25(queries)
+    def _compute_dense() -> list[list[float]]:
+        if (
+            prefetched_query_vector is not None
+            and len(queries) == 1
+            and queries[0].strip() == query.strip()
+        ):
+            return [prefetched_query_vector]
+        if (
+            prefetched_query_vector is not None
+            and len(queries) > 1
+            and queries[0].strip() == query.strip()
+        ):
+            rest = embed_queries_cached(provider, queries[1:])
+            return [prefetched_query_vector, *rest]
+        return embed_queries_cached(provider, queries)
 
-    all_lists: list[list[RetrievedChunk]] = []
+    dense_vecs, sparse_vecs = await asyncio.gather(
+        asyncio.to_thread(_compute_dense),
+        asyncio.to_thread(encode_sparse_bm25, queries),
+    )
+
+    search_tasks: list[Any] = []
     for d_vec, (sp_idx, sp_val) in zip(dense_vecs, sparse_vecs, strict=False):
-        all_lists.append(search_dense(user, d_vec, limit=top_n, document_ids=document_ids))
-        all_lists.append(
-            search_sparse(user, sp_idx, sp_val, limit=top_n, document_ids=document_ids)
+        search_tasks.append(
+            asyncio.to_thread(search_dense, user, d_vec, limit=top_n, document_ids=document_ids)
+        )
+        search_tasks.append(
+            asyncio.to_thread(
+                search_sparse, user, sp_idx, sp_val, limit=top_n, document_ids=document_ids
+            )
         )
 
-    return reciprocal_rank_fusion(all_lists, top_n=top_n, query_type=query_type, query=query)
+    all_lists = await asyncio.gather(*search_tasks) if search_tasks else []
+    return reciprocal_rank_fusion(
+        list(all_lists), top_n=top_n, query_type=query_type, query=query
+    )
