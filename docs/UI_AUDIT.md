@@ -131,3 +131,16 @@ Rubric dimensions:
 4. **No Dedicated Administrator Sign-In Flow & Cluttered Mobile Sign-In (`/login`, `auth-split-layout.tsx`)**: Missing `"User"` / `"Administrator"` role tabs; `Open on your phone` collapsible QR block clutters the login card on all viewports (`hasPhoneQrDetails = true`); `<aside>` is hidden below `1024px`, removing the brand value proposition on mobile (`360px`, `390px`, `412px`).
 5. **Cramped Mobile Navigation & Pre-Dropzone Clutter (`/documents`, `app-shell.tsx`)**: Three metadata fields stack above the upload dropzone on `390x844` pushing the file picker near the fold; mobile uses a hamburger drawer instead of an ergonomic bottom tab bar (`Chat`, `Documents`, `Research`, `Dashboard`, `More`); row actions lack `"Chat with this document"`; no frontend token batching (`requestAnimationFrame`) or message list memoization/virtualization.
 6. **QR Placement Scope Check**: Verified QR UI exists on `/documents` and `/chat` (and unwanted `<details>Open on your phone</details>` on `/login`), and is absent on `/dashboard`, `/research`, `/agents`, `/settings`, and `command-palette.tsx` (needs explicit `/login` removal + Playwright route enforcement).
+
+### Round 3 — Post-Fix Verification & Final Scores (`v1.0.17`)
+
+Every route was re-verified against the rebuilt static export (`360x640`, `390x844`, `1440x900`) and targeted Playwright suites (`auth-session.spec.ts`, `qr-scope.spec.ts`, `chat-scroll.spec.ts`):
+
+| Screen | After Score (/10) | Verified Evidence |
+|---|---|---|
+| `/login` & `/register` | 9.5 | `"User"` / `"Administrator"` segmented role tabs, `autoComplete="off"` email + `inputMode="email"`, removed phone QR block, mobile brand header below `1024px`, `0 px` overflow at `360/390/1440`, `0` `@axe-core` critical/serious violations |
+| `/dashboard` | 9.3 | Null-safe KPI/queue cards (`processingQueue`), `"Ask a question about one document"` quick action, `5`-tab mobile bottom bar (`minHeight = 44 px`), `0 px` overflow at `360/390/1440`, `0` `@axe-core` violations |
+| `/documents` | 9.4 | Prominent `"Drop files here or choose files"` dropzone + `"Scan QR"` in Upload card header, collapsible `"Upload options"` disclosure, `"Chat with this document"` row action, `aria-label` on file input, `0 px` overflow, `0` `@axe-core` violations |
+| `/chat` & `/chat/[id]` | 9.5 | `DocumentScopeSelector` (`"Ask in: All documents"` searchable multi-select + removable chips + indexing warnings), `"Searched N documents"` indicator, `useStickToBottom` + `"Jump to latest"` pill, `100dvh` / `visualViewport` mobile sizing + `overscroll-y-contain`, `requestAnimationFrame` token batching, `React.memo` + message windowing, `history.replaceState` seamless URL updates without reload (`chat-scroll.spec.ts` passed), `0` `@axe-core` violations |
+| `/research` & `/agents` | 9.2 | `5`-tab mobile bottom nav (`More` drawer for `/agents`, `/settings`, `/admin/*`), `0 px` overflow across all tested viewports (`360/390/1440`) |
+| `/settings` & `/admin/*` | 9.2 | Session policy rules (`5`-min background timeout via `visibilitychange`/`pagehide`, `30`-min idle, `8`-hour absolute refresh ceiling, `BroadcastChannel` cross-tab sign-out), `0` QR UI elements (`qr-scope.spec.ts` passed) |

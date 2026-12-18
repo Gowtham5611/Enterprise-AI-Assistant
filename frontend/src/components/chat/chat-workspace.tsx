@@ -558,14 +558,24 @@ export function ChatWorkspace({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const conversationId = React.useMemo(() => {
+  const propConvId = React.useMemo(() => {
     if (rawConversationId && rawConversationId !== "index") return rawConversationId;
     if (pathname && pathname.startsWith("/chat/")) {
       const seg = pathname.slice("/chat/".length).split("/")[0];
       if (seg && seg !== "index") return seg;
     }
+    if (typeof window !== "undefined" && window.location.pathname.startsWith("/chat/")) {
+      const seg = window.location.pathname.slice("/chat/".length).split("/")[0];
+      if (seg && seg !== "index") return seg;
+    }
     return undefined;
   }, [rawConversationId, pathname]);
+
+  const [createdConvId, setCreatedConvId] = React.useState<string | undefined>(undefined);
+  React.useEffect(() => {
+    setCreatedConvId(undefined);
+  }, [propConvId]);
+  const conversationId = propConvId ?? createdConvId;
 
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
@@ -722,6 +732,7 @@ export function ChatWorkspace({
   const detailQuery = useQuery({
     queryKey: ["conversation", conversationId],
     enabled: Boolean(conversationId),
+    staleTime: 5_000,
     queryFn: () =>
       apiFetch<ConversationDetail>(`/chat/conversations/${conversationId}`),
   });
@@ -732,7 +743,9 @@ export function ChatWorkspace({
 
   React.useEffect(() => {
     if (detailQuery.data) {
-      setMessages(detailQuery.data.messages);
+      if (Array.isArray(detailQuery.data.messages) && detailQuery.data.messages.length > 0) {
+        setMessages(detailQuery.data.messages);
+      }
       if (
         detailQuery.data.answer_mode === "ground_only" ||
         detailQuery.data.answer_mode === "general_knowledge"
@@ -752,6 +765,23 @@ export function ChatWorkspace({
       apiFetch<{ message: string }>(`/chat/conversations/${id}`, {
         method: "DELETE",
       }),
+    onMutate: async (deletedId: string) => {
+      await queryClient.cancelQueries({ queryKey: ["conversations"] });
+      const prev = queryClient.getQueryData<ConversationSummary[]>(["conversations"]);
+      if (prev) {
+        queryClient.setQueryData<ConversationSummary[]>(
+          ["conversations"],
+          prev.filter((c) => c.id !== deletedId)
+        );
+      }
+      return { prev };
+    },
+    onError: (_err, _deletedId, ctx) => {
+      if (ctx?.prev) {
+        queryClient.setQueryData(["conversations"], ctx.prev);
+      }
+      toast.error("Failed to delete conversation");
+    },
     onSuccess: (_d, deletedId) => {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       if (deletedId === conversationId) {
@@ -764,15 +794,27 @@ export function ChatWorkspace({
   const submitRename = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!renameTarget || !renameValue.trim()) return;
+    const nextTitle = renameValue.trim();
+    const targetId = renameTarget.id;
+    const prevConvs = queryClient.getQueryData<ConversationSummary[]>(["conversations"]);
+    if (prevConvs) {
+      queryClient.setQueryData<ConversationSummary[]>(
+        ["conversations"],
+        prevConvs.map((c) => (c.id === targetId ? { ...c, title: nextTitle } : c))
+      );
+    }
+    setRenameTarget(null);
     try {
-      await apiFetch(`/chat/conversations/${renameTarget.id}`, {
+      await apiFetch(`/chat/conversations/${targetId}`, {
         method: "PATCH",
-        body: JSON.stringify({ title: renameValue.trim() }),
+        body: JSON.stringify({ title: nextTitle }),
       });
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      setRenameTarget(null);
       toast.success("Conversation renamed");
     } catch {
+      if (prevConvs) {
+        queryClient.setQueryData(["conversations"], prevConvs);
+      }
       toast.error("Rename failed");
     }
   };
@@ -992,8 +1034,9 @@ export function ChatWorkspace({
             } else if (currentEvent === "done") {
               flushPendingTokens();
               setLlmError(null);
-              setMessages((prev) =>
-                prev.map((m) =>
+              let snapshotMessages: ChatMessageItem[] = [];
+              setMessages((prev) => {
+                const next = prev.map((m) =>
                   m.id === assistantMsgId
                     ? {
                         ...m,
@@ -1008,11 +1051,31 @@ export function ChatWorkspace({
                         debug_info: payload.debug_info,
                       }
                     : m
-                )
-              );
+                );
+                snapshotMessages = next;
+                if (!conversationId && payload.conversation_id) {
+                  queryClient.setQueryData<ConversationDetail>(
+                    ["conversation", String(payload.conversation_id)],
+                    {
+                      id: String(payload.conversation_id),
+                      title: q.slice(0, 80),
+                      created_at: new Date().toISOString(),
+                      updated_at: new Date().toISOString(),
+                      answer_mode: answerMode,
+                      document_ids: scopeToSend,
+                      messages: snapshotMessages,
+                    }
+                  );
+                }
+                return next;
+              });
               queryClient.invalidateQueries({ queryKey: ["conversations"] });
               if (!conversationId && payload.conversation_id) {
-                router.replace(`/chat/${payload.conversation_id}`);
+                const newId = String(payload.conversation_id);
+                setCreatedConvId(newId);
+                if (typeof window !== "undefined") {
+                  window.history.replaceState(null, "", `/chat/${newId}`);
+                }
               }
             } else if (currentEvent === "error") {
               flushPendingTokens();
@@ -1065,7 +1128,7 @@ export function ChatWorkspace({
 
   const filteredConvs = React.useMemo(() => {
     const q = convSearch.trim().toLowerCase();
-    const list = convsQuery.data ?? [];
+    const list = Array.isArray(convsQuery.data) ? convsQuery.data : [];
     return q ? list.filter((c) => c.title.toLowerCase().includes(q)) : list;
   }, [convsQuery.data, convSearch]);
 
@@ -1077,6 +1140,11 @@ export function ChatWorkspace({
         size="sm"
         onClick={() => {
           setHistoryOpen(false);
+          setCreatedConvId(undefined);
+          setMessages([]);
+          if (typeof window !== "undefined" && window.location.pathname !== "/chat") {
+            window.history.replaceState(null, "", "/chat");
+          }
           router.push("/chat");
         }}
       >
@@ -1152,8 +1220,8 @@ export function ChatWorkspace({
     <AuthGuard>
       <AppShell>
         <div
-          style={viewportHeight ? { height: `${Math.max(360, viewportHeight - 132)}px` } : undefined}
-          className="flex h-[calc(100dvh-8.5rem)] min-h-[380px] gap-4 lg:h-[calc(100dvh-6.5rem)]"
+          style={viewportHeight ? { height: `${Math.max(340, viewportHeight - 172)}px` } : undefined}
+          className="flex h-[calc(100dvh-11rem)] min-h-[360px] gap-4 md:h-[calc(100dvh-8.5rem)] lg:h-[calc(100dvh-6.5rem)]"
         >
           {/* Desktop Conversation Sidebar */}
           <aside
@@ -1419,6 +1487,7 @@ export function ChatWorkspace({
                 type="file"
                 multiple
                 accept=".png,.jpg,.jpeg,.webp"
+                aria-label="Attach image files"
                 className="sr-only"
                 onChange={(e) => {
                   handleAttachFiles(e.target.files);

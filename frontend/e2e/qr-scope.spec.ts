@@ -51,22 +51,28 @@ async function seedMockSession(page: Page) {
         }),
       });
     }
-    if (url.includes("/conversations") || url.includes("/jobs") || url.includes("/admin/")) {
-      if (url.includes("/admin/analytics") || url.includes("/analytics/overview")) {
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            total_documents: 1,
-            indexed_documents: 1,
-            total_conversations: 0,
-            total_messages: 0,
-            average_latency_ms: 420,
-            top_documents: [],
-            usage_by_day: [],
-          }),
-        });
-      }
+    if (url.includes("/chat/conversations")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    }
+    if (url.includes("/admin/analytics") || url.includes("/analytics/overview") || url.includes("/admin/usage")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          total_documents: 1,
+          indexed_documents: 1,
+          total_questions: 0,
+          total_conversations: 0,
+          total_messages: 0,
+          average_latency_ms: 420,
+          processing_queue: [],
+          recent_activity: [],
+          top_documents: [],
+          usage_by_day: [],
+        }),
+      });
+    }
+    if (url.includes("/jobs") || url.includes("/admin/")) {
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -83,14 +89,13 @@ async function seedMockSession(page: Page) {
         accessToken: "mock-access-token",
         refreshToken: "mock-refresh-token",
         sessionStartedAt: now,
-        hiddenAt: null,
+        lastActivityAt: now,
         user: {
           id: "u-admin",
           email: "admin-test@example.org",
-          full_name: "Admin Reviewer",
+          name: "Admin Reviewer",
           role: "admin",
           department: "Engineering",
-          status: "active",
         },
       },
       version: 0,

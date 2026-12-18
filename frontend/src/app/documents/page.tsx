@@ -72,6 +72,7 @@ export default function DocumentsPage() {
   const [visibility, setVisibility] = React.useState<DocumentItem["visibility"]>("private");
   const [uploadFolder, setUploadFolder] = React.useState("/");
   const [uploadTags, setUploadTags] = React.useState("");
+  const [showUploadOptions, setShowUploadOptions] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
   const [uploadQueue, setUploadQueue] = React.useState<UploadQueueItem[]>([]);
@@ -314,37 +315,7 @@ export default function DocumentsPage() {
                 Scan QR
               </Button>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Select
-                  id="upload-visibility"
-                  label="Visibility"
-                  value={visibility}
-                  onChange={(e) =>
-                    setVisibility(e.target.value as DocumentItem["visibility"])
-                  }
-                >
-                  <option value="private">Private</option>
-                  <option value="department">Department only</option>
-                  <option value="company">Company-wide</option>
-                  <option value="custom_roles">Custom roles</option>
-                </Select>
-                <Input
-                  id="upload-folder"
-                  label="Folder"
-                  value={uploadFolder}
-                  onChange={(e) => setUploadFolder(e.target.value)}
-                  placeholder="/policies"
-                />
-                <Input
-                  id="upload-tags"
-                  label="Tags (comma-separated)"
-                  value={uploadTags}
-                  onChange={(e) => setUploadTags(e.target.value)}
-                  placeholder="hr, 2026"
-                />
-              </div>
-
+            <CardContent className="space-y-3">
               <label
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -356,32 +327,86 @@ export default function DocumentsPage() {
                   setDragOver(false);
                   handleUploadFiles(e.dataTransfer.files);
                 }}
-                className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-7 text-center transition-colors ${
+                className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 sm:p-6 text-center transition-colors duration-150 ${
                   dragOver
                     ? "border-primary bg-primary/5"
                     : "border-border bg-surface-subtle/40 hover:border-primary/50"
                 }`}
               >
-                <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
                   <UploadCloud className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <span className="text-sm font-medium text-foreground">
                   {uploading
                     ? "Uploading files to queue..."
-                    : "Drag & drop files here, or click to browse"}
+                    : "Drop files here or choose files"}
                 </span>
                 <span className="mt-1 text-xs text-muted-foreground">
-                  Supported: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, PNG, JPG, WEBP
+                  PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, PNG, JPG, WEBP
+                </span>
+                <span className="mt-3 inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground shadow-sm">
+                  {uploading ? "Uploading..." : "Choose files"}
                 </span>
                 <input
                   type="file"
                   multiple
+                  aria-label="Upload document files"
                   className="sr-only"
                   accept=".pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.png,.jpg,.jpeg,.webp"
                   onChange={(e) => handleUploadFiles(e.target.files)}
                   disabled={uploading}
                 />
               </label>
+
+              <div className="rounded-lg border border-border/70 bg-surface-subtle/40">
+                <button
+                  type="button"
+                  onClick={() => setShowUploadOptions((prev) => !prev)}
+                  aria-expanded={showUploadOptions}
+                  data-testid="upload-options-toggle"
+                  className="flex min-h-[44px] w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-foreground hover:bg-accent/50 rounded-lg"
+                >
+                  <span>
+                    Upload options:{" "}
+                    <span className="text-muted-foreground font-normal">
+                      {visibility} · {uploadFolder || "/"}
+                      {uploadTags.trim() ? ` · ${uploadTags.trim()}` : ""}
+                    </span>
+                  </span>
+                  <span className="text-primary">{showUploadOptions ? "Hide" : "Customize"}</span>
+                </button>
+                {showUploadOptions && (
+                  <div className="grid gap-3 border-t border-border/70 p-3 sm:grid-cols-3">
+                    <Select
+                      id="upload-visibility"
+                      label="Visibility"
+                      value={visibility}
+                      onChange={(e) =>
+                        setVisibility(e.target.value as DocumentItem["visibility"])
+                      }
+                    >
+                      <option value="private">Private</option>
+                      <option value="department">Department only</option>
+                      <option value="company">Company-wide</option>
+                      <option value="custom_roles">Custom roles</option>
+                    </Select>
+                    <Input
+                      id="upload-folder"
+                      label="Folder"
+                      value={uploadFolder}
+                      onChange={(e) => setUploadFolder(e.target.value)}
+                      placeholder="/policies"
+                    />
+                    <Input
+                      id="upload-tags"
+                      label="Tags (comma-separated)"
+                      value={uploadTags}
+                      onChange={(e) => setUploadTags(e.target.value)}
+                      placeholder="hr, 2026"
+                    />
+                  </div>
+                )}
+              </div>
 
               {uploadQueue.length > 0 && (
                 <div className="space-y-2 rounded-xl border border-border bg-surface-subtle/50 p-3">

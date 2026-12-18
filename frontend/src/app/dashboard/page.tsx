@@ -80,7 +80,10 @@ export default function DashboardPage() {
   const indexedDocs = data?.indexed_documents ?? 0;
   const indexPct = totalDocs > 0 ? Math.round((indexedDocs / totalDocs) * 100) : 0;
 
-  const recentActivity = data?.recent_activity ?? [];
+  const recentActivity = Array.isArray(data?.recent_activity) ? data.recent_activity : [];
+  const topDocuments = Array.isArray(data?.top_documents) ? data.top_documents : [];
+  const processingQueue = Array.isArray(data?.processing_queue) ? data.processing_queue : [];
+  const recentConversations = Array.isArray(convsQuery.data) ? convsQuery.data : [];
   const avgLatency =
     recentActivity.length > 0
       ? Math.round(
@@ -212,10 +215,10 @@ export default function DashboardPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="text-2xl font-bold tracking-tight">
-                    {data?.processing_queue.length ?? 0}
+                    {processingQueue.length}
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {(data?.processing_queue.length ?? 0) === 0
+                    {processingQueue.length === 0
                       ? "Pipeline idle & ready"
                       : "Documents currently indexing"}
                   </p>
@@ -333,7 +336,7 @@ export default function DashboardPage() {
                 </Link>
               </CardHeader>
               <CardContent>
-                {(data?.top_documents ?? []).length === 0 ? (
+                {topDocuments.length === 0 ? (
                   <EmptyState
                     icon={FileText}
                     title="No accessible documents"
@@ -341,7 +344,7 @@ export default function DashboardPage() {
                   />
                 ) : (
                   <div className="space-y-2">
-                    {data?.top_documents.map((doc) => (
+                    {topDocuments.map((doc) => (
                       <div
                         key={doc.id}
                         className="flex items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5 text-xs"
@@ -372,7 +375,7 @@ export default function DashboardPage() {
                 </Link>
               </CardHeader>
               <CardContent>
-                {(convsQuery.data ?? []).length === 0 ? (
+                {recentConversations.length === 0 ? (
                   <EmptyState
                     icon={MessageSquare}
                     title="No conversations yet"
@@ -380,7 +383,7 @@ export default function DashboardPage() {
                   />
                 ) : (
                   <div className="space-y-2">
-                    {(convsQuery.data ?? []).slice(0, 6).map((c) => (
+                    {recentConversations.slice(0, 6).map((c) => (
                       <Link
                         key={c.id}
                         href={`/chat/${c.id}`}

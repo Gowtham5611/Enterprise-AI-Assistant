@@ -30,6 +30,13 @@ test.describe("Mobile chat streaming scroll behavior", () => {
           body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 20 }),
         });
       }
+      if (url.includes("/chat/conversations/")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ id: "c-scroll", title: "Verify chat scroll behavior", messages: [] }),
+        });
+      }
       if (url.includes("/chat/conversations")) {
         return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
       }
@@ -38,10 +45,10 @@ test.describe("Mobile chat streaming scroll behavior", () => {
         const parts: string[] = [
           `event: status\ndata: ${JSON.stringify({ stage: "searching documents" })}\n\n`,
         ];
-        for (let i = 0; i < 45; i++) {
+        for (let i = 0; i < 80; i++) {
           parts.push(
             `event: token\ndata: ${JSON.stringify({
-              token: `Paragraph ${i}: Comprehensive compliance section covering policy retention rules and metrics.\n\n`,
+              token: `\n\n### Compliance Item ${i}\nDetailed enterprise policy clause covering audit logging, retention, and access isolation rules.\n`,
             })}\n\n`
           );
         }
@@ -71,14 +78,13 @@ test.describe("Mobile chat streaming scroll behavior", () => {
             accessToken: "mock-token",
             refreshToken: "mock-refresh",
             sessionStartedAt: now,
-            hiddenAt: null,
+            lastActivityAt: now,
             user: {
               id: "u-scroll",
               email: "scroll-user@example.org",
-              full_name: "Mobile Tester",
+              name: "Mobile Tester",
               role: "employee",
               department: "Engineering",
-              status: "active",
             },
           },
           version: 0,
@@ -91,10 +97,15 @@ test.describe("Mobile chat streaming scroll behavior", () => {
     await composer.fill("Verify chat scroll behavior");
     await page.getByRole("button", { name: /send message/i }).click();
 
-    await page.getByText(/Paragraph 40/i).first().waitFor({ state: "attached", timeout: 10_000 });
-    await page.waitForTimeout(200);
-
+    await page.getByText(/Compliance Item 75/i).first().waitFor({ state: "attached", timeout: 10_000 });
     const scroller = page.getByTestId("chat-message-list");
+    await expect
+      .poll(
+        async () =>
+          scroller.evaluate((el) => el.scrollHeight - el.clientHeight),
+        { timeout: 5000 }
+      )
+      .toBeGreaterThan(200);
     const box = await scroller.boundingBox();
     expect(box).not.toBeNull();
 
@@ -117,12 +128,16 @@ test.describe("Mobile chat streaming scroll behavior", () => {
     const pill = page.getByTestId("jump-to-latest");
     await expect(pill).toBeVisible();
 
-    // Tap pill -> scrolls back to bottom
+    // Tap pill -> smooth-scrolls back to bottom
     await pill.click();
-    await page.waitForTimeout(250);
-    const distFromBottom = await scroller.evaluate(
-      (el) => el.scrollHeight - el.scrollTop - el.clientHeight
-    );
-    expect(distFromBottom).toBeLessThanOrEqual(80);
+    await expect
+      .poll(
+        async () =>
+          scroller.evaluate(
+            (el) => el.scrollHeight - el.scrollTop - el.clientHeight
+          ),
+        { timeout: 3000 }
+      )
+      .toBeLessThanOrEqual(80);
   });
 });

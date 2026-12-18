@@ -17,6 +17,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  MoreHorizontal,
   Search,
   Server,
   Settings,
@@ -367,7 +368,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <OllamaStatusBanner />
 
-        <main id="main-content" className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main id="main-content" className="flex-1 px-4 py-6 pb-24 sm:px-6 md:pb-6 lg:px-8">
           <div className="mx-auto w-full max-w-7xl">
             <ErrorBoundary>{children}</ErrorBoundary>
           </div>
@@ -375,6 +376,48 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <Footer variant="compact" />
       </div>
+
+      {/* Fixed Mobile Bottom Tab Bar */}
+      <nav
+        aria-label="Mobile quick navigation"
+        data-testid="mobile-bottom-nav"
+        className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-border/80 bg-card/95 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] backdrop-blur-md md:hidden"
+      >
+        {[
+          { label: "Chat", href: "/chat", icon: MessageSquare },
+          { label: "Docs", href: "/documents", icon: FileText },
+          { label: "Research", href: "/research", icon: FlaskConical },
+          { label: "Home", href: "/dashboard", icon: LayoutDashboard },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = pathname === tab.href || pathname.startsWith(`${tab.href}/`);
+          return (
+            <Link
+              key={tab.href}
+              href={tab.href}
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                "flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-medium transition-colors duration-150",
+                active
+                  ? "text-primary"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              <span>{tab.label}</span>
+            </Link>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setMobileOpen(true)}
+          aria-label="More navigation routes"
+          className="flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
+        >
+          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          <span>More</span>
+        </button>
+      </nav>
 
       <CommandPalette
         open={paletteOpen}
