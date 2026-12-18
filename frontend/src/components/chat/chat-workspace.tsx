@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowDown,
   Bot,
   Check,
   Copy,
@@ -40,6 +41,7 @@ import {
   type ScopableDocument,
 } from "@/components/chat/document-scope-selector";
 import { MarkdownContent } from "@/components/markdown-content";
+import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { Badge } from "@/components/ui/badge";
 
 const DocumentViewer = dynamic(
@@ -598,8 +600,39 @@ export function ChatWorkspace({
   const [renameValue, setRenameValue] = React.useState("");
   const attInputRef = React.useRef<HTMLInputElement | null>(null);
   const abortRef = React.useRef<AbortController | null>(null);
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const stickyScrollRef = React.useRef(true);
+  const [viewportHeight, setViewportHeight] = React.useState<number | null>(null);
+  const {
+    scrollRef,
+    contentRef,
+    isAtBottom,
+    hasNewContent,
+    onScroll,
+    scrollToBottom,
+    resetFollowing,
+    notifyContentUpdated,
+    captureScrollHeightBeforePrepend,
+  } = useStickToBottom();
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    const prevOverscroll = document.documentElement.style.overscrollBehaviorY;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overscrollBehaviorY = "contain";
+
+    const updateViewport = () => {
+      if (window.visualViewport) {
+        setViewportHeight(Math.round(window.visualViewport.height));
+      }
+    };
+    updateViewport();
+    window.visualViewport?.addEventListener("resize", updateViewport);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.documentElement.style.overscrollBehaviorY = prevOverscroll;
+      window.visualViewport?.removeEventListener("resize", updateViewport);
+    };
+  }, []);
 
   React.useEffect(() => {
     try {
@@ -641,10 +674,8 @@ export function ChatWorkspace({
   }, []);
 
   React.useEffect(() => {
-    if (stickyScrollRef.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, streamStage]);
+    notifyContentUpdated();
+  }, [messages, streamStage, notifyContentUpdated]);
 
   const healthQuery = useQuery({
     queryKey: ["health-deep"],
@@ -837,7 +868,7 @@ export function ChatWorkspace({
       citations: [],
     };
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
-    stickyScrollRef.current = true;
+    resetFollowing();
     setStreamStage("searching documents");
     setStreaming(true);
 
@@ -1120,7 +1151,10 @@ export function ChatWorkspace({
   return (
     <AuthGuard>
       <AppShell>
-        <div className="flex h-[calc(100vh-11.5rem)] min-h-[520px] gap-4">
+        <div
+          style={viewportHeight ? { height: `${Math.max(360, viewportHeight - 132)}px` } : undefined}
+          className="flex h-[calc(100dvh-8.5rem)] min-h-[380px] gap-4 lg:h-[calc(100dvh-6.5rem)]"
+        >
           {/* Desktop Conversation Sidebar */}
           <aside
             aria-label="Conversation history"
@@ -1132,7 +1166,7 @@ export function ChatWorkspace({
           {/* Main Chat Panel */}
           <section
             aria-label="Chat workspace"
-            className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm"
+            className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-3">
               <div className="flex min-w-0 items-center gap-2">
@@ -1196,13 +1230,11 @@ export function ChatWorkspace({
 
             <div
               ref={scrollRef}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                stickyScrollRef.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-              }}
-              className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5"
+              data-testid="chat-message-list"
+              onScroll={onScroll}
+              className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain [overflow-anchor:auto] p-4 sm:p-5"
             >
+              <div ref={contentRef} className="space-y-4">
               {(() => {
                 const items = docsStatusQuery.data?.items ?? [];
                 const pending = items.filter((d) =>
@@ -1265,7 +1297,10 @@ export function ChatWorkspace({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => setVisibleLimit((prev) => prev + 40)}
+                        onClick={() => {
+                          captureScrollHeightBeforePrepend();
+                          setVisibleLimit((prev) => prev + 40);
+                        }}
                       >
                         Show earlier messages ({messages.length - visibleLimit} hidden)
                       </Button>
@@ -1292,7 +1327,28 @@ export function ChatWorkspace({
                   ))}
                 </>
               )}
+              </div>
             </div>
+
+            {!isAtBottom && messages.length > 0 && (
+              <div className="pointer-events-none flex justify-center px-3 pb-2 -mt-9 relative z-10">
+                <button
+                  type="button"
+                  data-testid="jump-to-latest"
+                  onClick={() => scrollToBottom("smooth")}
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-lg backdrop-blur transition-transform hover:scale-[1.02] hover:bg-accent"
+                >
+                  <ArrowDown className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  <span>Jump to latest</span>
+                  {hasNewContent && (
+                    <span
+                      className="h-2 w-2 rounded-full bg-primary animate-pulse"
+                      aria-label="New streamed content"
+                    />
+                  )}
+                </button>
+              </div>
+            )}
 
             {streaming && streamStage && (
               <div className="flex items-center gap-2 border-t border-border/60 bg-surface-subtle/60 px-4 py-1.5 text-xs text-muted-foreground">
@@ -1356,7 +1412,7 @@ export function ChatWorkspace({
                   handleAttachFiles(e.dataTransfer.files);
                 }
               }}
-              className="flex flex-wrap items-center gap-2 border-t border-border/80 bg-card p-3"
+              className="flex flex-wrap items-center gap-2 border-t border-border/80 bg-card p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
             >
               <input
                 ref={attInputRef}
