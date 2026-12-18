@@ -26,6 +26,7 @@ from app.schemas.chat import (
 from app.schemas.common import MessageResponse
 from app.schemas.document import DocumentOut
 from app.services import storage
+from app.services.permissions import apply_document_access_filter
 from app.services.rag.chain import stream_rag_chat
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -234,6 +235,24 @@ async def chat_stream(
         if not att.storage_key.startswith(expected_prefix):
             raise ForbiddenError("Invalid chat attachment ownership")
 
+    resolved_doc_ids: list[str] | None = None
+    if payload.document_ids is not None:
+        if len(payload.document_ids) == 0:
+            resolved_doc_ids = []
+        else:
+            unique_req_ids = list(dict.fromkeys(payload.document_ids))
+            allowed_rows = (
+                await db.execute(
+                    apply_document_access_filter(select(Document.id), current_user).where(
+                        Document.id.in_(unique_req_ids)
+                    )
+                )
+            ).scalars().all()
+            if not allowed_rows:
+                raise ForbiddenError("You do not have permission to search the selected documents")
+            allowed_set = {str(did) for did in allowed_rows}
+            resolved_doc_ids = [str(did) for did in unique_req_ids if str(did) in allowed_set]
+
     conversation: Conversation | None = None
     if payload.conversation_id:
         res = await db.execute(
@@ -248,6 +267,8 @@ async def chat_stream(
             raise ForbiddenError("Cannot access another user's conversation")
         if payload.answer_mode is not None:
             conversation.answer_mode = payload.answer_mode
+        if resolved_doc_ids is not None:
+            conversation.document_ids = resolved_doc_ids
         history = [
             {"role": m.role, "content": m.content}
             for m in (conversation.messages or [])[-10:]
@@ -258,6 +279,7 @@ async def chat_stream(
             user_id=current_user.id,
             title=title,
             answer_mode=payload.answer_mode or "ground_only",
+            document_ids=resolved_doc_ids or [],
         )
         db.add(conversation)
         await db.flush()
@@ -266,6 +288,7 @@ async def chat_stream(
     effective_answer_mode = (
         payload.answer_mode or getattr(conversation, "answer_mode", "ground_only") or "ground_only"
     )
+    effective_doc_ids = list(getattr(conversation, "document_ids", []) or [])
     att_dicts = [a.model_dump() for a in payload.attachments]
     user_msg = Message(
         conversation_id=conversation.id,
@@ -289,6 +312,7 @@ async def chat_stream(
             detail_mode=payload.effective_mode,
             answer_mode=effective_answer_mode,
             attachments=att_dicts,
+            document_ids=effective_doc_ids,
             is_disconnected=request.is_disconnected,
         ),
         media_type="text/event-stream",

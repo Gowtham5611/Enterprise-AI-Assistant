@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
+  MessageSquare,
   MoreHorizontal,
   QrCode,
   RefreshCw,
@@ -77,6 +78,7 @@ export function DocumentsTable({
   onReprocess,
   onDelete,
   onDownload,
+  onChatWithDocument,
   onShareQr,
   onExportCsv,
 }: {
@@ -90,6 +92,7 @@ export function DocumentsTable({
   onReprocess: (id: string) => void;
   onDelete: (doc: DocumentItem) => void;
   onDownload: (doc: DocumentItem) => void;
+  onChatWithDocument?: (doc: DocumentItem) => void;
   onShareQr?: (doc: DocumentItem) => void;
   onExportCsv?: (doc: DocumentItem) => void;
 }) {
@@ -270,6 +273,12 @@ export function DocumentsTable({
                       <Shield className="h-3.5 w-3.5" aria-hidden="true" />
                       Permissions
                     </DropdownMenuItem>
+                    {onChatWithDocument && (
+                      <DropdownMenuItem onClick={() => onChatWithDocument(doc)}>
+                        <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                        Chat with this document
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem onClick={() => onReprocess(doc.id)}>
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       Reprocess

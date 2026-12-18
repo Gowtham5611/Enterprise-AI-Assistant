@@ -35,6 +35,11 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { AuthGuard } from "@/components/auth-guard";
 import { DocumentViewer } from "@/components/documents/document-viewer";
+import {
+  DocumentScopeChips,
+  DocumentScopeSelector,
+  type ScopableDocument,
+} from "@/components/chat/document-scope-selector";
 import { MarkdownContent } from "@/components/markdown-content";
 import { Badge } from "@/components/ui/badge";
 
@@ -83,6 +88,8 @@ export interface RetrievalDebugInfo {
   query_type?: string;
   rewritten_query?: string;
   expanded_queries?: string[];
+  searchable_docs_count?: number;
+  document_ids?: string[];
   timings?: {
     classify_ms?: number;
     retrieve_ms?: number;
@@ -122,6 +129,7 @@ export interface ChatMessageItem {
   citations: CitationItem[];
   verification_status?: "verified" | "partially_verified" | "unverified" | string;
   answer_mode?: "ground_only" | "general_knowledge";
+  searched_docs_count?: number;
   attachments?: Array<{ storage_key: string; filename: string; mime_type?: string }>;
   latency_ms?: number;
   model_name?: string;
@@ -137,6 +145,7 @@ interface ConversationSummary {
 
 interface ConversationDetail extends ConversationSummary {
   answer_mode?: "ground_only" | "general_knowledge";
+  document_ids?: string[];
   messages: ChatMessageItem[];
 }
 
@@ -310,6 +319,18 @@ export function ChatMessageBubble({
           <Badge variant="outline" className="text-[10px]">
             Unverified
           </Badge>
+        )}
+        {typeof (message.searched_docs_count ?? message.debug_info?.searchable_docs_count) ===
+          "number" && (
+          <span
+            data-testid="searched-docs-indicator"
+            className="ml-auto text-[10px] text-muted-foreground"
+          >
+            Searched {message.searched_docs_count ?? message.debug_info?.searchable_docs_count}{" "}
+            {(message.searched_docs_count ?? message.debug_info?.searchable_docs_count) === 1
+              ? "document"
+              : "documents"}
+          </span>
         )}
       </div>
 
@@ -559,6 +580,8 @@ export function ChatWorkspace({
     ChatAttachmentUploadResult[]
   >([]);
   const [uploadingAttachment, setUploadingAttachment] = React.useState(false);
+  const [selectedDocIds, setSelectedDocIds] = React.useState<string[]>([]);
+  const [recentDocIds, setRecentDocIds] = React.useState<string[]>([]);
   const [qrScannerOpen, setQrScannerOpen] = React.useState(false);
   const [llmError, setLlmError] = React.useState<string | null>(null);
   const [activeCitation, setActiveCitation] = React.useState<CitationItem | null>(null);
@@ -575,21 +598,37 @@ export function ChatWorkspace({
   const stickyScrollRef = React.useRef(true);
 
   React.useEffect(() => {
-    const onOpenQr = () => setQrScannerOpen(true);
-    window.addEventListener("open-qr-scanner", onOpenQr);
-    return () => window.removeEventListener("open-qr-scanner", onOpenQr);
-  }, []);
-
-  React.useEffect(() => {
     try {
       const saved = window.sessionStorage.getItem(`chat_mode_${user?.id || "anon"}`);
       if (saved === "concise" || saved === "detailed") {
         setDetailMode(saved);
       }
+      const rawRecent = window.sessionStorage.getItem(
+        `chat_recent_docs_${user?.id || "anon"}`
+      );
+      if (rawRecent) {
+        const parsed = JSON.parse(rawRecent);
+        if (Array.isArray(parsed)) {
+          setRecentDocIds(parsed.filter((x): x is string => typeof x === "string"));
+        }
+      }
     } catch {
       // ignore storage errors
     }
   }, [user?.id]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || conversationId) return;
+    const params = new URLSearchParams(window.location.search);
+    const docParam = params.get("doc");
+    if (docParam) {
+      const ids = docParam
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (ids.length > 0) setSelectedDocIds(ids);
+    }
+  }, [conversationId]);
 
   React.useEffect(() => {
     const onOpenQr = () => setQrScannerOpen(true);
@@ -617,13 +656,8 @@ export function ChatWorkspace({
     queryKey: ["chat-docs-status"],
     queryFn: () =>
       apiFetch<{
-        items: Array<{
-          id: string;
-          filename: string;
-          status: string;
-          progress_percent?: number;
-        }>;
-      }>("/documents?page_size=50"),
+        items: ScopableDocument[];
+      }>("/documents?page_size=100"),
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? [];
       return items.some((d) =>
@@ -658,12 +692,6 @@ export function ChatWorkspace({
   });
 
   React.useEffect(() => {
-    const onOpenQr = () => setQrScannerOpen(true);
-    window.addEventListener("open-qr-scanner", onOpenQr);
-    return () => window.removeEventListener("open-qr-scanner", onOpenQr);
-  }, []);
-
-  React.useEffect(() => {
     if (detailQuery.data) {
       setMessages(detailQuery.data.messages);
       if (
@@ -671,6 +699,9 @@ export function ChatWorkspace({
         detailQuery.data.answer_mode === "general_knowledge"
       ) {
         setAnswerMode(detailQuery.data.answer_mode);
+      }
+      if (Array.isArray(detailQuery.data.document_ids)) {
+        setSelectedDocIds(detailQuery.data.document_ids);
       }
     } else if (!conversationId) {
       setMessages([]);
@@ -767,6 +798,22 @@ export function ChatWorkspace({
     }));
     setInput("");
     setPendingAttachments([]);
+    const scopeToSend = [...selectedDocIds];
+    if (scopeToSend.length > 0) {
+      const mergedRecent = [
+        ...scopeToSend,
+        ...recentDocIds.filter((id) => !scopeToSend.includes(id)),
+      ].slice(0, 8);
+      setRecentDocIds(mergedRecent);
+      try {
+        window.sessionStorage.setItem(
+          `chat_recent_docs_${user?.id || "anon"}`,
+          JSON.stringify(mergedRecent)
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
     const userMsg: ChatMessageItem = {
       id: `temp-u-${Date.now()}`,
       role: "user",
@@ -804,6 +851,7 @@ export function ChatWorkspace({
             mode: detailMode,
             answer_mode: answerMode,
             attachments: attachmentsToSend,
+            document_ids: scopeToSend,
           }),
           signal: controller.signal,
         });
@@ -878,6 +926,10 @@ export function ChatWorkspace({
                         model_name: payload.model_name,
                         verification_status: payload.verification_status,
                         answer_mode: payload.answer_mode,
+                        searched_docs_count:
+                          typeof payload.searched_docs_count === "number"
+                            ? payload.searched_docs_count
+                            : m.searched_docs_count,
                         debug_info: payload.debug_info,
                       }
                     : m
@@ -1220,6 +1272,15 @@ export function ChatWorkspace({
               </div>
             )}
 
+            <DocumentScopeChips
+              documents={docsStatusQuery.data?.items ?? []}
+              selectedIds={selectedDocIds}
+              onRemove={(id) =>
+                setSelectedDocIds((prev) => prev.filter((x) => x !== id))
+              }
+              onClearAll={() => setSelectedDocIds([])}
+            />
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1270,6 +1331,13 @@ export function ChatWorkspace({
               >
                 <QrCode className="h-4 w-4" />
               </Button>
+              <DocumentScopeSelector
+                documents={docsStatusQuery.data?.items ?? []}
+                selectedIds={selectedDocIds}
+                recentIds={recentDocIds}
+                onChange={setSelectedDocIds}
+                disabled={streaming}
+              />
               <Button
                 type="button"
                 variant={detailMode === "detailed" ? "default" : "outline"}

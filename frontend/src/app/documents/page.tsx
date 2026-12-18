@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QrCode, RefreshCw, Search, Trash2, UploadCloud } from "lucide-react";
 import { toast } from "sonner";
@@ -60,6 +61,7 @@ interface UploadQueueItem {
 }
 
 export default function DocumentsPage() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((s) => s.accessToken);
   const user = useAuthStore((s) => s.user);
@@ -500,6 +502,7 @@ export default function DocumentsPage() {
               onReprocess={(id) => reprocessMutation.mutate(id)}
               onDelete={(d) => setDeleteTarget(d)}
               onDownload={handleDownload}
+              onChatWithDocument={(d) => router.push(`/chat?doc=${encodeURIComponent(d.id)}`)}
               onShareQr={(d) => setShareQrDoc(d)}
               onExportCsv={handleExportCsv}
             />

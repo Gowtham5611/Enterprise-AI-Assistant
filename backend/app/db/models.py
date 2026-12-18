@@ -130,6 +130,7 @@ class Conversation(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False, default="New Chat")
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     answer_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="ground_only")
+    document_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

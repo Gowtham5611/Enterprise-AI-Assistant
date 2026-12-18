@@ -41,6 +41,7 @@ class ChatRequest(BaseModel):
     mode: Literal["concise", "detailed"] | None = None
     answer_mode: Literal["ground_only", "general_knowledge"] | None = None
     attachments: list[ChatAttachmentIn] = Field(default_factory=list, max_length=3)
+    document_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
 
     @property
     def effective_mode(self) -> Literal["concise", "detailed"]:
@@ -83,6 +84,7 @@ class ConversationOut(BaseModel):
     title: str
     summary: str | None = None
     answer_mode: str = "ground_only"
+    document_ids: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

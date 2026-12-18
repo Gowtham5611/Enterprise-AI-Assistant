@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -94,10 +95,24 @@ async def stream_rag_chat(
     detail_mode: str = "concise",
     answer_mode: str = "ground_only",
     attachments: list[dict[str, Any]] | None = None,
+    document_ids: list[str] | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream SSE events (token, citations, done, error) for a RAG chat turn."""
     total_start = time.perf_counter()
+    raw_doc_ids = (
+        document_ids
+        if document_ids is not None
+        else (getattr(conversation, "document_ids", None) or [])
+    )
+    scope_doc_ids = sorted({str(d) for d in raw_doc_ids if str(d)})
+    scope_set = set(scope_doc_ids)
+    scope_uuids: list[uuid.UUID] = []
+    for did in scope_doc_ids:
+        try:
+            scope_uuids.append(uuid.UUID(did))
+        except ValueError:
+            pass
     try:
         llm = get_llm_provider()
         helper_llm = get_helper_llm_provider()
@@ -122,7 +137,12 @@ async def stream_rag_chat(
         # 1. Semantic Cache (skip cache when attachments or general_knowledge are requested)
         cached = (
             await get_cached_answer(
-                redis_client, user, question, q_vec, detail_mode=detail_mode
+                redis_client,
+                user,
+                question,
+                q_vec,
+                detail_mode=detail_mode,
+                document_ids=scope_doc_ids or None,
             )
             if not attachments and answer_mode == "ground_only"
             else None
@@ -136,13 +156,20 @@ async def stream_rag_chat(
             yield _sse_event("citations", {"citations": citations})
 
             latency_ms = int((time.perf_counter() - total_start) * 1000)
+            cached_debug = {
+                "cache_hit": True,
+                "document_ids": scope_doc_ids,
+                "searched_docs_count": cached.get(
+                    "searched_docs_count", len(scope_doc_ids) or None
+                ),
+            }
             assistant_msg = Message(
                 conversation_id=conversation.id,
                 role="assistant",
                 content=answer_text,
                 citations=citations,
                 verification_status="verified",
-                debug_info={"cache_hit": True},
+                debug_info=cached_debug,
                 tokens=max(1, len(answer_text.split())),
                 latency_ms=latency_ms,
             )
@@ -169,6 +196,9 @@ async def stream_rag_chat(
                     "conversation_id": str(conversation.id),
                     "answer_mode": answer_mode,
                     "verification_status": "verified",
+                    "searched_docs_count": cached_debug["searched_docs_count"],
+                    "document_ids": scope_doc_ids,
+                    "debug_info": cached_debug,
                 },
             )
             return
@@ -191,6 +221,8 @@ async def stream_rag_chat(
             )
 
             accessible_ds = list_accessible_datasets(user)
+            if scope_set:
+                accessible_ds = [d for d in accessible_ds if str(d.get("id")) in scope_set]
             if is_data_query(rewritten, accessible_ds):
                 sql_res = await answer_data_question(rewritten, accessible_ds, helper_llm)
                 if sql_res is not None:
@@ -245,7 +277,12 @@ async def stream_rag_chat(
             logger.warning("sql_router_failed", error=str(exc))
 
         # 3. Hybrid retrieval + Cross-encoder Rerank + Dedup
-        yield _sse_event("status", {"stage": "searching documents"})
+        stage_label = (
+            f"searching {len(scope_doc_ids)} document{'s' if len(scope_doc_ids) != 1 else ''}"
+            if scope_doc_ids
+            else "searching documents"
+        )
+        yield _sse_event("status", {"stage": stage_label})
         t_ret = time.perf_counter()
         cand_k = 60 if detail_mode == "detailed" else get_settings().RETRIEVAL_TOP_K_CANDIDATES
         candidates = await hybrid_retrieve(
@@ -253,10 +290,13 @@ async def stream_rag_chat(
             user,
             rewritten,
             llm=None,
+            document_ids=scope_doc_ids or None,
             top_k_candidates=cand_k,
             query_type=query_type,
             expanded_queries_out=expanded_queries,
         )
+        if scope_set:
+            candidates = [c for c in candidates if str(c.document_id) in scope_set]
         retrieve_ms = int((time.perf_counter() - t_ret) * 1000)
 
         yield _sse_event("status", {"stage": "reading pages"})
@@ -372,9 +412,10 @@ async def stream_rag_chat(
             from app.services.permissions import apply_document_access_filter
 
             if is_relational_query(rewritten, query_type):
-                doc_rows = (
-                    await db.execute(apply_document_access_filter(select(Document.id), user))
-                ).scalars().all()
+                graph_stmt = apply_document_access_filter(select(Document.id), user)
+                if scope_uuids:
+                    graph_stmt = graph_stmt.where(Document.id.in_(scope_uuids))
+                doc_rows = (await db.execute(graph_stmt)).scalars().all()
                 g_ctx = query_graph_context({str(d) for d in doc_rows}, rewritten)
                 if g_ctx:
                     context_str = f"{context_str}\n\n---\n\n{g_ctx}" if context_str else g_ctx
@@ -393,8 +434,19 @@ async def stream_rag_chat(
             from app.db.models import Document
             from app.services.permissions import apply_document_access_filter
 
-            doc_stmt = apply_document_access_filter(sa_select(Document), user)
-            accessible_docs = (await db.execute(doc_stmt)).scalars().all()
+            doc_stmt = apply_document_access_filter(
+                sa_select(
+                    Document.id,
+                    Document.filename,
+                    Document.status,
+                    Document.progress_percent,
+                    Document.page_count,
+                ),
+                user,
+            )
+            if scope_uuids:
+                doc_stmt = doc_stmt.where(Document.id.in_(scope_uuids))
+            accessible_docs = (await db.execute(doc_stmt)).all()
             searchable_docs_count = sum(1 for d in accessible_docs if d.status == "indexed")
             searchable_pages_count = sum(
                 int(d.page_count or 0) for d in accessible_docs if d.status == "indexed"
@@ -403,6 +455,10 @@ async def stream_rag_chat(
                 if d.status in ("queued", "parsing", "chunking", "embedding"):
                     processing_warnings.append(
                         f"{d.filename} is still indexing: {d.progress_percent}%"
+                    )
+                elif d.status == "failed" and scope_uuids:
+                    processing_warnings.append(
+                        f"{d.filename} failed indexing and cannot be searched"
                     )
         except Exception:
             pass
@@ -465,8 +521,16 @@ async def stream_rag_chat(
             and searchable_docs_count > 0
         ):
             broader_cands = await hybrid_retrieve(
-                db, user, rewritten, llm=None, top_k_candidates=60, query_type="factoid_metadata"
+                db,
+                user,
+                rewritten,
+                llm=None,
+                document_ids=scope_doc_ids or None,
+                top_k_candidates=60,
+                query_type="factoid_metadata",
             )
+            if scope_set:
+                broader_cands = [c for c in broader_cands if str(c.document_id) in scope_set]
             broader_reranked = deduplicate_chunks(
                 await rerank_chunks(db, rewritten, broader_cands, top_k=16, score_threshold=0.0)
             )
@@ -554,8 +618,13 @@ async def stream_rag_chat(
                 user,
                 question,
                 q_vec,
-                {"answer": answer_text, "citations": citations},
+                {
+                    "answer": answer_text,
+                    "citations": citations,
+                    "searched_docs_count": searchable_docs_count,
+                },
                 detail_mode=detail_mode,
+                document_ids=scope_doc_ids or None,
             )
 
         yield _sse_event("citations", {"citations": citations})
@@ -568,6 +637,7 @@ async def stream_rag_chat(
             "query_type": query_type,
             "rewritten_query": rewritten,
             "expanded_queries": expanded_queries,
+            "document_ids": scope_doc_ids,
             "searchable_docs_count": searchable_docs_count,
             "processing_warnings": processing_warnings,
             "timings": {
@@ -639,6 +709,8 @@ async def stream_rag_chat(
                 "model_name": llm.model_name,
                 "answer_mode": answer_mode,
                 "verification_status": verification_status,
+                "searched_docs_count": searchable_docs_count,
+                "document_ids": scope_doc_ids,
                 "debug_info": debug_info,
             },
         )
